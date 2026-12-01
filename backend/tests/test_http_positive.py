@@ -182,7 +182,7 @@ def test_partial_provider_availability_still_serves_available_module(monkeypatch
         routes.providers["md1"] = available
         routes.dependency_failures.clear()
 
-    monkeypatch.setattr(routes, "discover", discover_partial)
+    monkeypatch.setattr("app.main.discover", discover_partial)
     with TestClient(app) as client:
         health = client.get("/api/v1/health")
         assert health.status_code == 200
