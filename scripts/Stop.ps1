@@ -12,4 +12,3 @@ foreach ($record in @(Get-Content $state -Raw | ConvertFrom-Json)) {
   }
 }
 Remove-Item -LiteralPath $state
-

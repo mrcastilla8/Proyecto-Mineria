@@ -4,9 +4,21 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
+from pydantic import TypeAdapter
 
 from app.core.contracts import RFM, SimilarQuery
 from app.main import app
+
+
+def test_public_response_fixtures_cover_every_operation():
+    root = Path(__file__).resolve().parents[2]
+    fixture = json.loads((root / "contracts/fixtures/responses.json").read_text(encoding="utf-8"))
+    assert fixture["purpose"] == "SYNTHETIC_CONTRACT_TEST_ONLY"
+    from app.core.routes import router
+    operations = {f"{method} {route.path}": route for route in router.routes for method in route.methods}
+    assert operations.keys() == fixture["responses"].keys()
+    for key, response in fixture["responses"].items():
+        TypeAdapter(operations[key].response_model).validate_python(response)
 
 
 def test_fifteen_operations_and_errors():
@@ -60,6 +72,19 @@ def test_missing_dependency_does_not_prevent_platform_start(monkeypatch):
         assert health.json()["modules"]["md1"]["reason"] == "Dependencia del módulo no instalada"
         assert client.get("/api/v1/md1/perfiles").status_code == 503
     routes.dependency_failures.clear()
+
+
+@pytest.mark.parametrize(("path", "body"), [
+    ("md1/segmentar", {"recencia_dias": 1, "frecuencia_registros": 2, "valor_agregado_price": 0.1}),
+    ("md2/reglas/buscar", {"categories": ["fixture-contract-only"]}),
+    ("md3/pronosticar", {"horizon": 7}),
+    ("md4/similares", {"article_id": "0000000001", "top_k": 5}),
+])
+def test_valid_queries_never_fabricate_results_without_modules(path, body):
+    with TestClient(app) as client:
+        response = client.post(f"/api/v1/{path}", json=body)
+        assert response.status_code == 503
+        assert "data" not in response.json()
 
 
 def test_provider_delegation_and_response_validation():
