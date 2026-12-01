@@ -1,10 +1,14 @@
 # Hoja de ruta delegable — etapas futuras
 
-**Advertencia:** solo planificación. El encargo inicial a Codex es publicar **documentación Markdown en `master`**. Ninguna de las etapas siguientes está autorizada por el presente paquete.
+**Advertencia:** este documento y las issues enlazadas son planificación. El primer commit documental y la formalización de issues ya se completaron. Ninguna etapa de implementación está autorizada por la mera publicación del plan; requerirá una instrucción separada del usuario.
 
 ## Etapa 0 — Repositorio documental (encargo actual)
 
-Publicar `README.md`, `AGENTS.md` y `docs/**/*.md`, comprobar rama principal `master` y ausencia de otros archivos. No crear código, workflows, issues, PR ni instalación de dependencias.
+Publicar la documentación inicial en `master`; completado en el commit inicial.
+
+## Planificación paralela del equipo (completada)
+
+La división entre cinco integrantes y las 25 issues se documentan en `docs/16_PLAN_TRABAJO_PARALELO_EQUIPO.md` y `docs/17_MATRIZ_ISSUES.md`. La invitación a cuatro colaboradores está pendiente de aceptación. Esta planificación no inicia la Etapa 1.
 
 ## Etapa 1 — Paridad y fuentes (posterior autorización)
 

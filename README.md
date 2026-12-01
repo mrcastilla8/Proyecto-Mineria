@@ -51,6 +51,8 @@ Cada módulo tendrá una **Demostración** clara y una **Evaluación** accesible
 | `docs/13_RIESGOS_Y_DECISIONES.md` | Registro de decisiones y asuntos a verificar |
 | `docs/14_MATRIZ_DE_EVIDENCIAS.md` | Fuente y destino de cada resultado visual |
 | `docs/15_FUENTES_Y_FEEDBACK.md` | Inventario de documentos previos y resumen del feedback |
+| `docs/16_PLAN_TRABAJO_PARALELO_EQUIPO.md` | Reparto futuro del trabajo en cinco verticales; no autoriza implementación |
+| `docs/17_MATRIZ_ISSUES.md` | Seguimiento de las 25 issues de planificación |
 
 ## Política de datos
 
