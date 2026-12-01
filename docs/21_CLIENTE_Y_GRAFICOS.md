@@ -1,0 +1,11 @@
+# Cliente y gráficos científicos
+
+**IMPLEMENTADO:** `frontend/src/lib/api.ts` ofrece api.health/manifest/summary y api.md1–md4 con parámetros tipados derivados de OpenAPI. Valida respuestas 200 mediante AJV sobre el mismo contrato, incluyendo metadatos, fechas y restricciones. Lanza ApiError con status/code/message/fields. `signal` cancela y `timeoutMs` limita cada consulta (10 s por defecto). No hay reintentos automáticos: el expositor puede repetir una consulta fallida sin duplicaciones silenciosas. GET/POST son consultas sin entrenamiento.
+
+Ejemplo: `api.md4.similar({article_id: '0000000001', top_k: 5}, {signal})`. Este ID ilustra sintaxis, no es un artículo de demostración validado. No importar fixtures en las vistas. `useQuery(useCallback(signal => api.md1.profiles({signal}), []))` separa carga y presentación; mapear unavailable a State y error a mensaje con reintento explícito. Empty solo después de una respuesta válida vacía.
+
+`Metric` y `Provenance` muestran metadatos y limitaciones sin ocultarlos. `ScientificChart` acepta title, kind (`bar`, `line`, `time`), labels, series y metadata. Cada serie contiene name y values (number|null); null conserva ausencia, no interpola. Cargar el componente con `next/dynamic` en la vista que lo use para evitar ECharts en páginas sin gráficos. Solo importa líneas/barras y componentes necesarios; no importa catálogo completo de ECharts.
+
+Todos los datos de una gráfica deben compartir unidad, periodo y partición. Para RFM usar tres facetas; para validación/test usar gráficos separados. La leyenda compara series existentes, el tooltip inspecciona valores/unidad y el zoom temporal cambia solo rango visual. Fuente, partición y unidad quedan visibles. La tabla alternativa permite lectura por teclado. No añadir bandas sin evidencia, convertir coseno a probabilidad ni comparar objetivos distintos. `number`, `percentage` e `isoDate` formatean; percentage se reserva a proporciones definidas, nunca coseno.
+
+**VALIDACIÓN:** pruebas del cliente rechazan respuestas incompletas, preservan 503 sin reintentos y distinguen cancelación. **PENDIENTE:** verificar gráficos con evidencia real de los autores y revisar sus interacciones en el recorrido integral.
