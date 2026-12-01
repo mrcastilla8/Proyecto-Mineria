@@ -1,9 +1,14 @@
 #Requires -Version 7.0
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot/ProcessTree.ps1"
 $state = Join-Path (Split-Path $PSScriptRoot) '.runtime/processes.json'
 if (!(Test-Path $state)) { Write-Output 'No hay sesión registrada'; exit 0 }
 foreach ($record in @(Get-Content $state -Raw | ConvertFrom-Json)) {
-  $process = Get-Process -Id $record.Id -ErrorAction SilentlyContinue
-  if ($process -and $process.StartTime.ToUniversalTime().ToString('o') -eq $record.Started) { Stop-Process -Id $record.Id }
+  $tree = @(Get-ProjectProcessTree $record)
+  [array]::Reverse($tree)
+  foreach ($entry in $tree) {
+    $process = Get-Process -Id $entry.Id -ErrorAction SilentlyContinue
+    if ($process -and $process.StartTime.ToUniversalTime().Ticks -eq $entry.Started.Ticks) { Stop-Process -Id $entry.Id }
+  }
 }
 Remove-Item -LiteralPath $state

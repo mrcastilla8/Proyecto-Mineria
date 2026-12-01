@@ -6,9 +6,10 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Query
 
 from . import contracts as c
+from .provider import Provider
 
 router = APIRouter(prefix="/api/v1")
-providers = {}
+providers: dict[str, Provider] = {}
 
 
 def discover():
