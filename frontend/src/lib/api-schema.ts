@@ -324,6 +324,33 @@ export interface components {
             metrics: components["schemas"]["Metric"][];
             /** Notes */
             notes: string[];
+            /** Series */
+            series?: components["schemas"]["EvaluationSeries"][];
+        };
+        /** EvaluationDatum */
+        EvaluationDatum: {
+            /**
+             * Date
+             * Format: date
+             */
+            date: string;
+            /** Value */
+            value: number;
+        };
+        /** EvaluationSeries */
+        EvaluationSeries: {
+            /** Name */
+            name: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "observado" | "pronosticado" | "residuo";
+            /** Origin */
+            origin?: string | null;
+            /** Points */
+            points: components["schemas"]["EvaluationDatum"][];
+            metadata: components["schemas"]["Metadata"];
         };
         /** ForecastQuery */
         ForecastQuery: {
