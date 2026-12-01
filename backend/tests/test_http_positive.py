@@ -166,7 +166,31 @@ def test_productive_start_does_not_import_test_providers():
     with TestClient(app) as client:
         assert not any(isinstance(provider, SyntheticProvider) for provider in routes.providers.values())
         assert not any(module.startswith("tests.") for module in routes.providers)
-        assert not any(m["available"] for m in client.get("/api/v1/health").json()["modules"].values())
+        assert client.get("/api/v1/health").status_code == 200
+
+
+def test_partial_provider_availability_still_serves_available_module(monkeypatch):
+    metadata = c.Metadata.model_validate(json.loads(
+        (ROOT / "contracts/fixtures/responses.json").read_text(encoding="utf-8")
+    )["responses"]["GET /api/v1/md1/evaluacion"]["metadata"])
+    available = SyntheticProvider("md1", {"perfiles": c.Scientific[list[c.Profile]](
+        data=[], metadata=metadata)}, metadata)
+    monkeypatch.setattr(available, "status", lambda: c.ModuleStatus(available=True))
+
+    def discover_partial():
+        routes.providers.clear()
+        routes.providers["md1"] = available
+        routes.dependency_failures.clear()
+
+    monkeypatch.setattr(routes, "discover", discover_partial)
+    with TestClient(app) as client:
+        health = client.get("/api/v1/health")
+        assert health.status_code == 200
+        assert health.json()["modules"]["md1"]["available"] is True
+        assert all(health.json()["modules"][name]["available"] is False
+                   for name in ("md2", "md3", "md4"))
+        assert client.get("/api/v1/md1/perfiles").status_code == 200
+        assert client.get("/api/v1/md2/evaluacion").status_code == 503
 
 
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])

@@ -29,7 +29,11 @@ def test_fifteen_operations_and_errors():
             assert {"404", "422", "503", "500"} <= operation["responses"].keys()
 
 
-def test_absent_modules_are_honest():
+def test_absent_modules_are_honest(monkeypatch):
+    from app.core import routes
+
+    monkeypatch.setattr(routes, "import_module", lambda path: (_ for _ in ()).throw(
+        ModuleNotFoundError(path, name=path)))
     with TestClient(app) as client:
         health = client.get("/api/v1/health")
         assert health.status_code == 200
@@ -80,7 +84,11 @@ def test_missing_dependency_does_not_prevent_platform_start(monkeypatch):
     ("md3/pronosticar", {"horizon": 7}),
     ("md4/similares", {"article_id": "0000000001", "top_k": 5}),
 ])
-def test_valid_queries_never_fabricate_results_without_modules(path, body):
+def test_valid_queries_never_fabricate_results_without_modules(monkeypatch, path, body):
+    from app.core import routes
+
+    monkeypatch.setattr(routes, "import_module", lambda path: (_ for _ in ()).throw(
+        ModuleNotFoundError(path, name=path)))
     with TestClient(app) as client:
         response = client.post(f"/api/v1/{path}", json=body)
         assert response.status_code == 503
@@ -129,7 +137,11 @@ def test_provider_failures_are_sanitized():
         assert "privada" not in response.text
 
 
-def test_all_valid_queries_are_unavailable_without_artifacts():
+def test_all_valid_queries_are_unavailable_without_artifacts(monkeypatch):
+    from app.core import routes
+
+    monkeypatch.setattr(routes, "import_module", lambda path: (_ for _ in ()).throw(
+        ModuleNotFoundError(path, name=path)))
     with TestClient(app) as client:
         cases = [("/md1/segmentar", {"recencia_dias": 1, "frecuencia_registros": 1, "valor_agregado_price": 0}),
                  ("/md2/reglas/buscar", {"categories": ["Contrato sintético"]}),
