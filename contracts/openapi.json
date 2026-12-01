@@ -1194,6 +1194,13 @@
             },
             "type": "array",
             "title": "Notes"
+          },
+          "series": {
+            "items": {
+              "$ref": "#/components/schemas/EvaluationSeries"
+            },
+            "type": "array",
+            "title": "Series"
           }
         },
         "additionalProperties": false,
@@ -1203,6 +1210,74 @@
           "notes"
         ],
         "title": "Evaluation"
+      },
+      "EvaluationDatum": {
+        "properties": {
+          "date": {
+            "type": "string",
+            "format": "date",
+            "title": "Date"
+          },
+          "value": {
+            "type": "number",
+            "title": "Value"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "date",
+          "value"
+        ],
+        "title": "EvaluationDatum"
+      },
+      "EvaluationSeries": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "observado",
+              "pronosticado",
+              "residuo"
+            ],
+            "title": "Kind"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin"
+          },
+          "points": {
+            "items": {
+              "$ref": "#/components/schemas/EvaluationDatum"
+            },
+            "type": "array",
+            "title": "Points"
+          },
+          "metadata": {
+            "$ref": "#/components/schemas/Metadata"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "kind",
+          "points",
+          "metadata"
+        ],
+        "title": "EvaluationSeries"
       },
       "ForecastQuery": {
         "properties": {
