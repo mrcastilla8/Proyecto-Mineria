@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/ProcessTree.ps1"
 $state = Join-Path (Split-Path $PSScriptRoot) '.runtime/processes.json'
-if (!(Test-Path $state)) { Write-Output 'No hay sesión registrada'; exit 0 }
+if (!(Test-Path $state)) { Write-Output 'No hay sesión registrada'; return }
 foreach ($record in @(Get-Content $state -Raw | ConvertFrom-Json)) {
   $tree = @(Get-ProjectProcessTree $record)
   [array]::Reverse($tree)
@@ -12,3 +12,4 @@ foreach ($record in @(Get-Content $state -Raw | ConvertFrom-Json)) {
   }
 }
 Remove-Item -LiteralPath $state
+

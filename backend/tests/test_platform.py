@@ -47,6 +47,21 @@ def test_invalid_scientific_inputs():
         assert client.post("/api/v1/md2/reglas/buscar", json={"categories": ["A", "A"]}).status_code == 422
 
 
+def test_missing_dependency_does_not_prevent_platform_start(monkeypatch):
+    from app.core import routes
+
+    def missing_dependency(path):
+        raise ModuleNotFoundError("Dependencia privada", name="missing_scientific_package")
+
+    monkeypatch.setattr(routes, "import_module", missing_dependency)
+    with TestClient(app) as client:
+        health = client.get("/api/v1/health")
+        assert health.status_code == 200
+        assert health.json()["modules"]["md1"]["reason"] == "Dependencia del módulo no instalada"
+        assert client.get("/api/v1/md1/perfiles").status_code == 503
+    routes.dependency_failures.clear()
+
+
 def test_provider_delegation_and_response_validation():
     from app.core.contracts import ModuleStatus
     from app.core.routes import providers

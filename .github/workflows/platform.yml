@@ -51,9 +51,4 @@ jobs:
       - run: ./scripts/Setup.ps1
       - run: npx playwright install chromium
         working-directory: frontend
-      - run: ./scripts/Start.ps1
-      - run: ./scripts/Check.ps1
-      - run: npm run test:e2e
-        working-directory: frontend
-      - if: always()
-        run: ./scripts/Stop.ps1
+      - run: ./scripts/Verify.ps1

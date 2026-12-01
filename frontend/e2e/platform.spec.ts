@@ -18,7 +18,8 @@ for (const size of [{ width: 1366, height: 768 }, { width: 1440, height: 900 }])
     await page.goto("/"); await page.keyboard.press("Tab");
     await expect(page.getByRole("link", { name: "Saltar al contenido" })).toBeFocused();
     await page.keyboard.press("Enter");
-    await page.getByRole("link", { name: "01 Segmentación" }).click();
+    await page.getByRole("link", { name: "01 Segmentación" }).focus();
+    await page.keyboard.press("Enter");
     await expect(page).toHaveURL(/segmentacion/);
     await page.screenshot({ path: `../.runtime/platform-${size.width}.png`, fullPage: true });
   });
