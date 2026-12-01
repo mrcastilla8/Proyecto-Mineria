@@ -91,9 +91,23 @@ class Metric(Contract):
     metadata: Metadata
 
 
+class EvaluationDatum(Contract):
+    date: date
+    value: float
+
+
+class EvaluationSeries(Contract):
+    name: str
+    kind: Literal["observado", "pronosticado", "residuo"]
+    origin: date | None = None
+    points: list[EvaluationDatum]
+    metadata: Metadata
+
+
 class Evaluation(Contract):
     metrics: list[Metric]
     notes: list[str]
+    series: list[EvaluationSeries] = Field(default_factory=list)
 
 
 class Categories(Contract):

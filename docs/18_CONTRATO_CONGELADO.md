@@ -28,6 +28,12 @@ MD1 conserva transformaciones del notebook y distancias escaladas; price sin mon
 
 ## Propiedad y extensión
 
+### Extensión compatible de evaluación aprobada
+
+`Evaluation` conserva `metrics` y `notes` y añade `series: list[EvaluationSeries]` con lista vacía por defecto. Omitir `series` sigue siendo válido. Cada serie tiene `name`, `kind` (`observado`, `pronosticado` o `residuo`), `origin` ISO opcional (por defecto null), `points` y `metadata` propia. Cada `EvaluationDatum` contiene `date` ISO y `value` float finito: admite negativos para residuos; NaN e infinitos se rechazan mediante la configuración contractual existente. La metadata por serie conserva unidad, fuente, periodo y partición independiente (`validacion`, `test` o `test_retrospectivo`, según corresponda), sin mezclar ventanas o procedencias.
+
+Esta extensión no modifica las quince operaciones, sus rutas ni el modelo `Point` del pronóstico principal, que conserva valores no negativos. No introduce series de ejemplo en runtime. MD1 y MD4 mantienen sus contratos; MD2 sigue usando métricas con metadata propia por partición. La búsqueda de reglas entrega las métricas del ruleset consultado; una comparación individual contra test requiere evidencia verificada del autor y no se deriva ni simula desde la plataforma.
+
 Castilla mantiene `backend/app/core/`, `main.py`, contratos, configuración, scripts, componentes compartidos y layout. Cada autor mantiene exclusivamente `backend/app/modules/mdN/` y `frontend/src/features/mdN/`, pruebas y su ruta App Router. Inicio y `features/home/` pertenecen a Brickzon. La plataforma solo monta estados de indisponibilidad hasta que lleguen esas vistas; no desarrolla sus interfaces.
 
 El backend descubre `app.modules.mdN.provider` de forma opcional. Su exportación `provider` implementa `invoke(operation, arguments)`, `status()` y `artifacts()`. No debe cargar datasets/modelos pesados al importar. `status()` devuelve ModuleStatus real; `artifacts()` metadata pública de artefactos cargados; `invoke` es async, devuelve data contractual y metadata, y lanza HTTPException para errores esperados. No editar el registro central. Operaciones: segmentar/perfiles/evaluacion, categorias/reglas/evaluacion, serie/pronosticar/evaluacion, articulos/similares/evaluacion. Dashboard usa `app.modules.home.provider` con operación `resumen`. Ningún proveedor depende de otro módulo.
