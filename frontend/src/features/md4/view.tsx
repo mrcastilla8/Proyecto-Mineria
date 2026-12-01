@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { EvaluationTabs } from "@/components/shared/evaluation";
-import { Field, Panel, Reveal } from "@/components/shared/primitives";
+import { Field, Panel } from "@/components/shared/primitives";
 import { Provenance } from "@/components/shared/science";
 import { State } from "@/components/shared/state";
 import { Button } from "@/components/ui/button";
@@ -149,7 +149,7 @@ export default function Md4SimilarityView() {
   const hasNext = page ? page.offset + page.items.length < page.total : false;
 
   const demonstration = (
-    <Reveal>
+    <div>
       {articlesQuery.status === "unavailable" ? (
         <State
           kind="unavailable"
@@ -454,7 +454,7 @@ export default function Md4SimilarityView() {
           </div>
         </div>
       )}
-    </Reveal>
+    </div>
   );
 
   return (
