@@ -12,7 +12,7 @@ Configurar `$env:HM_ARTIFACT_ROOT` con directorio fuera del repositorio, subcarp
 
 ## Extensión sin editar núcleo
 
-Backend: crear `backend/app/modules/mdN/provider.py` siguiendo `18_CONTRATO_CONGELADO.md`. El registro descubre solo esos nombres; un import ausente es indisponibilidad, un error interno del proveedor no se oculta como ausencia. Exportar objeto `provider`; `status()` devuelve ModuleStatus; `artifacts()` lista Metadata; `async invoke(operation, arguments)` devuelve el sobre Scientific. Usar HTTPException 404/422/503. No cargar modelos al importar; no registrar routers paralelos con contratos divergentes.
+Backend: crear `backend/app/modules/mdN/provider.py` siguiendo `18_CONTRATO_CONGELADO.md`. El registro descubre solo esos nombres; distingue entrega pendiente de dependencia no instalada en health. Otros errores de importación hacen fallar el arranque y deben corregirse. Exportar objeto `provider`; `status()` devuelve ModuleStatus; `artifacts()` lista Metadata; `async invoke(operation, arguments)` devuelve el sobre Scientific. Usar HTTPException 404/422/503. No cargar modelos al importar; no registrar routers paralelos con contratos divergentes.
 
 Frontend: crear `frontend/src/features/mdN/view.tsx` con export default. `npm run dev/build/typecheck` genera registro de las vistas presentes. Home usa `features/home/view.tsx`. La ruta compartida presenta indisponibilidad si no existe vista. Las carpetas vacías se crean al preparar el registro y no contienen implementaciones ficticias. No añadir rutas principales ni editar layout. Las rutas específicas podrán incorporarse en PR de cada autor coordinando la sustitución del montaje compartido.
 
