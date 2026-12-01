@@ -1,0 +1,475 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { EvaluationTabs } from "@/components/shared/evaluation";
+import { Field, Panel, Reveal } from "@/components/shared/primitives";
+import { Provenance } from "@/components/shared/science";
+import { State } from "@/components/shared/state";
+import { Button } from "@/components/ui/button";
+import { ApiError, api, type ScientificMetadata } from "@/lib/api";
+import { number } from "@/lib/format";
+import { useQuery } from "@/lib/use-query";
+import { ArticleCard } from "./components/article-card";
+import { EvaluationPanel } from "./components/evaluation-panel";
+import {
+  explainSimilarity,
+  extractProductTypes,
+  validateSearchTerm,
+  type Article,
+  type Similarity,
+} from "./md4-helpers";
+
+const PAGE_LIMIT = 12;
+
+type SearchFilter = {
+  q: string;
+  productTypeName: string;
+  offset: number;
+  nonce: number;
+};
+
+type SimilarityState =
+  | { status: "idle" }
+  | { status: "loading"; articleId: string }
+  | { status: "ready"; data: Similarity; metadata: ScientificMetadata }
+  | { status: "unavailable"; error: ApiError }
+  | { status: "error"; error: ApiError };
+
+export default function Md4SimilarityView() {
+  const [queryInput, setQueryInput] = useState("");
+  const [typeInput, setTypeInput] = useState("");
+  const [inputError, setInputError] = useState<string | undefined>(undefined);
+  const [submitted, setSubmitted] = useState<SearchFilter>({
+    q: "",
+    productTypeName: "",
+    offset: 0,
+    nonce: 0,
+  });
+
+  const [knownTypes, setKnownTypes] = useState<string[]>([]);
+  const [preparedCases, setPreparedCases] = useState<Article[]>([]);
+  const [selectedArticle, setSelectedArticle] = useState<Article | null>(null);
+  const [similarityState, setSimilarityState] = useState<SimilarityState>({ status: "idle" });
+  const simAbortRef = useRef<AbortController | null>(null);
+
+  const loadArticles = useCallback(
+    (signal: AbortSignal) => {
+      void submitted.nonce;
+      const params: { q?: string; product_type_name?: string; offset?: number; limit?: number } = {
+        offset: submitted.offset,
+        limit: PAGE_LIMIT,
+      };
+      if (submitted.q.trim()) params.q = submitted.q.trim();
+      if (submitted.productTypeName.trim()) params.product_type_name = submitted.productTypeName.trim();
+      return api.md4.articles(params, { signal });
+    },
+    [submitted]
+  );
+
+  const articlesQuery = useQuery(loadArticles);
+
+  useEffect(() => {
+    if (articlesQuery.status !== "ready") return;
+    const items = articlesQuery.data.data.items;
+    if (items.length === 0) return;
+
+    const batchTypes = extractProductTypes(items);
+    Promise.resolve().then(() => {
+      setKnownTypes(previous =>
+        Array.from(new Set([...previous, ...batchTypes])).sort((a, b) => a.localeCompare(b, "es"))
+      );
+      setPreparedCases(previous => (previous.length > 0 ? previous : items.slice(0, 4)));
+      setSelectedArticle(previous => previous ?? items[0]);
+    });
+  }, [articlesQuery]);
+
+  useEffect(() => {
+    return () => {
+      simAbortRef.current?.abort();
+    };
+  }, []);
+
+  const runSimilarity = useCallback(async (article: Article) => {
+    simAbortRef.current?.abort();
+    const controller = new AbortController();
+    simAbortRef.current = controller;
+    setSelectedArticle(article);
+    setSimilarityState({ status: "loading", articleId: article.article_id });
+
+    try {
+      const response = await api.md4.similar(
+        { article_id: article.article_id, top_k: 5 },
+        { signal: controller.signal }
+      );
+      if (controller.signal.aborted) return;
+      setSimilarityState({
+        status: "ready",
+        data: response.data,
+        metadata: response.metadata,
+      });
+    } catch (cause) {
+      if (controller.signal.aborted) return;
+      const err =
+        cause instanceof ApiError
+          ? cause
+          : new ApiError(0, "unknown", "No se pudo consultar la similitud");
+      setSimilarityState({
+        status: err.status === 503 ? "unavailable" : "error",
+        error: err,
+      });
+    }
+  }, []);
+
+  function handleSearchSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    const err = validateSearchTerm(queryInput);
+    if (err) {
+      setInputError(err);
+      return;
+    }
+    setInputError(undefined);
+    setSubmitted(prev => ({
+      q: queryInput.trim(),
+      productTypeName: typeInput,
+      offset: 0,
+      nonce: prev.nonce + 1,
+    }));
+  }
+
+  function handleResetFilters() {
+    setQueryInput("");
+    setTypeInput("");
+    setInputError(undefined);
+    setSubmitted(prev => ({ q: "", productTypeName: "", offset: 0, nonce: prev.nonce + 1 }));
+  }
+
+  const page = articlesQuery.status === "ready" ? articlesQuery.data.data : null;
+  const catalogMeta = articlesQuery.status === "ready" ? articlesQuery.data.metadata : null;
+  const hasPrev = (page?.offset ?? 0) > 0;
+  const hasNext = page ? page.offset + page.items.length < page.total : false;
+
+  const demonstration = (
+    <Reveal>
+      {articlesQuery.status === "unavailable" ? (
+        <State
+          kind="unavailable"
+          title="Artefactos MD4 no disponibles"
+          description={`${articlesQuery.error.message}. Configure HM_ARTIFACT_ROOT con la subcarpeta md4 validada para habilitar la consulta real del catálogo y embeddings SBERT.`}
+        />
+      ) : articlesQuery.status === "error" ? (
+        <State
+          kind="error"
+          title="No se pudo consultar el catálogo MD4"
+          description={articlesQuery.error.message}
+          action={
+            <Button
+              type="button"
+              onClick={() => setSubmitted(prev => ({ ...prev, nonce: prev.nonce + 1 }))}
+            >
+              Reintentar
+            </Button>
+          }
+        />
+      ) : (
+        <div className="grid gap-6">
+          <Panel title="Buscador del catálogo y filtros">
+            <form onSubmit={handleSearchSubmit} className="grid gap-4 md:grid-cols-12 md:items-end">
+              <div className="md:col-span-5">
+                <Field
+                  label="Nombre o article_id (10 dígitos)"
+                  placeholder="Ej. 0108775015 o nombre de prenda"
+                  value={queryInput}
+                  maxLength={100}
+                  error={inputError}
+                  hint="Conserva ceros iniciales en IDs de 10 dígitos."
+                  onChange={event => {
+                    setQueryInput(event.target.value);
+                    if (inputError) setInputError(validateSearchTerm(event.target.value));
+                  }}
+                />
+              </div>
+
+              <div className="field md:col-span-4">
+                <label htmlFor="md4-product-type">Tipo de producto</label>
+                <select
+                  id="md4-product-type"
+                  value={typeInput}
+                  onChange={event => setTypeInput(event.target.value)}
+                >
+                  <option value="">Todos los tipos disponibles</option>
+                  {knownTypes.map(ptype => (
+                    <option key={ptype} value={ptype}>
+                      {ptype}
+                    </option>
+                  ))}
+                </select>
+                <small>Filtro por product_type_name del catálogo auditado.</small>
+              </div>
+
+              <div className="md:col-span-3 flex flex-wrap gap-2">
+                <Button type="submit">Buscar</Button>
+                <Button type="button" variant="outline" onClick={handleResetFilters}>
+                  Limpiar
+                </Button>
+              </div>
+            </form>
+
+            {preparedCases.length > 0 && (
+              <div className="mt-4 pt-4 border-t border-border">
+                <p className="text-xs uppercase tracking-wider text-muted mb-2">
+                  Casos reales del catálogo cargado
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {preparedCases.map(item => (
+                    <Button
+                      key={item.article_id}
+                      type="button"
+                      variant={
+                        selectedArticle?.article_id === item.article_id ? "default" : "outline"
+                      }
+                      onClick={() => void runSimilarity(item)}
+                    >
+                      {item.name} ({item.article_id})
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </Panel>
+
+          <div className="grid gap-6 lg:grid-cols-12 lg:items-start">
+            <div className="lg:col-span-5 grid gap-4">
+              <Panel title="Resultados del catálogo">
+                {articlesQuery.status === "loading" && (
+                  <div className="grid gap-3" aria-busy="true" aria-label="Buscando artículos">
+                    <div className="h-24 rounded border border-border bg-elevated animate-pulse" />
+                    <div className="h-24 rounded border border-border bg-elevated animate-pulse" />
+                    <div className="h-24 rounded border border-border bg-elevated animate-pulse" />
+                  </div>
+                )}
+
+                {page && page.items.length === 0 && (
+                  <State
+                    kind="empty"
+                    title="Sin artículos coincidentes"
+                    description="No se encontraron prendas en el catálogo auditado para los criterios ingresados."
+                    action={
+                      <Button type="button" variant="outline" onClick={handleResetFilters}>
+                        Restablecer filtros
+                      </Button>
+                    }
+                  />
+                )}
+
+                {page && page.items.length > 0 && (
+                  <div className="grid gap-3">
+                    <p className="text-sm text-muted">
+                      Mostrando {number(page.offset + 1, 0)}–
+                      {number(page.offset + page.items.length, 0)} de {number(page.total, 0)}{" "}
+                      artículos
+                    </p>
+                    <ul className="grid gap-2 list-none p-0 m-0">
+                      {page.items.map(item => {
+                        const isSelected = selectedArticle?.article_id === item.article_id;
+                        return (
+                          <li key={item.article_id}>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedArticle(item);
+                                setSimilarityState({ status: "idle" });
+                              }}
+                              aria-pressed={isSelected}
+                              className={`w-full text-left rounded border p-3 transition-colors ${
+                                isSelected
+                                  ? "border-accent bg-elevated"
+                                  : "border-border bg-background hover:bg-elevated"
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2 text-xs text-muted">
+                                <span className="font-mono tabular-nums">{item.article_id}</span>
+                                <span>{item.product_type_name}</span>
+                              </div>
+                              <span className="mt-1 block text-base text-foreground">
+                                {item.name}
+                              </span>
+                              <span className="mt-0.5 block text-xs text-muted">
+                                {item.color ?? "Color no registrado"}
+                              </span>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-border">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={!hasPrev}
+                        onClick={() =>
+                          setSubmitted(prev => ({
+                            ...prev,
+                            offset: Math.max(0, prev.offset - PAGE_LIMIT),
+                            nonce: prev.nonce + 1,
+                          }))
+                        }
+                      >
+                        Anterior
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={!hasNext}
+                        onClick={() =>
+                          setSubmitted(prev => ({
+                            ...prev,
+                            offset: prev.offset + PAGE_LIMIT,
+                            nonce: prev.nonce + 1,
+                          }))
+                        }
+                      >
+                        Siguiente
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </Panel>
+
+              {catalogMeta && (
+                <Panel title="Procedencia del catálogo">
+                  <Provenance metadata={catalogMeta} />
+                </Panel>
+              )}
+            </div>
+
+            <div className="lg:col-span-7 grid gap-4">
+              <Panel title="Artículo origen seleccionado">
+                {selectedArticle ? (
+                  <div className="grid gap-4">
+                    <ArticleCard
+                      article={selectedArticle}
+                      roleLabel="Artículo origen"
+                      selected
+                    />
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <p className="text-sm text-muted">
+                        Recupera hasta 5 artículos distintos con mayor similitud coseno en SBERT (excluye origen y textos duplicados).
+                      </p>
+                      <Button
+                        type="button"
+                        disabled={similarityState.status === "loading"}
+                        onClick={() => void runSimilarity(selectedArticle)}
+                      >
+                        {similarityState.status === "loading"
+                          ? "Consultando vecinos…"
+                          : "Consultar 5 similares"}
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <State
+                    kind="empty"
+                    title="Ningún artículo seleccionado"
+                    description="Elija un artículo del catálogo para inspeccionar sus metadatos y consultar similares."
+                  />
+                )}
+              </Panel>
+
+              <Panel title="Artículos textualmente similares (Top-5 SBERT)">
+                {similarityState.status === "idle" && (
+                  <p className="text-sm text-muted">
+                    Presione «Consultar 5 similares» o seleccione un caso real para obtener los vecinos por similitud coseno.
+                  </p>
+                )}
+
+                {similarityState.status === "loading" && (
+                  <div className="grid gap-3" aria-busy="true" aria-label="Consultando vecinos SBERT">
+                    <div className="h-32 rounded border border-border bg-elevated animate-pulse" />
+                    <div className="h-32 rounded border border-border bg-elevated animate-pulse" />
+                  </div>
+                )}
+
+                {similarityState.status === "unavailable" && (
+                  <State
+                    kind="unavailable"
+                    title="Motor de similitud no disponible"
+                    description={similarityState.error.message}
+                  />
+                )}
+
+                {similarityState.status === "error" && (
+                  <State
+                    kind="error"
+                    title="Error al consultar similares"
+                    description={similarityState.error.message}
+                    action={
+                      selectedArticle && (
+                        <Button
+                          type="button"
+                          onClick={() => void runSimilarity(selectedArticle)}
+                        >
+                          Reintentar
+                        </Button>
+                      )
+                    }
+                  />
+                )}
+
+                {similarityState.status === "ready" && (
+                  <div className="grid gap-4">
+                    {similarityState.data.neighbors.length === 0 ? (
+                      <State
+                        kind="empty"
+                        title="Sin vecinos con texto distinto"
+                        description="No existen artículos con representación textual diferente disponibles como vecinos para este origen."
+                      />
+                    ) : (
+                      <ol className="grid gap-3 list-none p-0 m-0">
+                        {similarityState.data.neighbors.map((neighbor, idx) => (
+                          <li key={neighbor.article.article_id}>
+                            <ArticleCard
+                              article={neighbor.article}
+                              roleLabel="Vecino similar"
+                              rank={idx + 1}
+                              cosine={neighbor.cosine}
+                              reasons={
+                                selectedArticle
+                                  ? explainSimilarity(selectedArticle, neighbor.article)
+                                  : undefined
+                              }
+                              onSelect={item => void runSimilarity(item)}
+                              selectLabel="Usar como origen"
+                            />
+                          </li>
+                        ))}
+                      </ol>
+                    )}
+
+                    <Provenance metadata={similarityState.metadata} />
+                  </div>
+                )}
+              </Panel>
+            </div>
+          </div>
+        </div>
+      )}
+    </Reveal>
+  );
+
+  return (
+    <section>
+      <p className="eyebrow">Fashion intelligence / 04</p>
+      <h1>Similitud textual de productos</h1>
+      <p className="intro">
+        ¿Qué artículos existentes del catálogo H&amp;M son textualmente similares a una prenda seleccionada mediante embeddings SBERT precomputados?
+      </p>
+      <div className="section-rule">
+        <span>MD4 · Similitud textual</span>
+        <span>SBERT all-MiniLM-L6-v2 · Coseno top-5 · Sin personalización</span>
+      </div>
+
+      <EvaluationTabs demonstration={demonstration} evaluation={<EvaluationPanel />} />
+    </section>
+  );
+}
