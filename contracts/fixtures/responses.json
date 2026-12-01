@@ -216,7 +216,26 @@
               "unit": "unidad de prueba",
               "period_start": null,
               "period_end": null,
-              "partition": "no_aplica",
+              "partition": "desarrollo",
+              "sample_size": 0,
+              "limitations": [
+                "Datos sintéticos exclusivos de pruebas; no representan resultados científicos"
+              ],
+              "provisional": true
+            }
+          },
+          {
+            "name": "fixture-test",
+            "value": 0,
+            "metadata": {
+              "model": "fixture-contract-only",
+              "artifact_version": "synthetic-test",
+              "source": "fixture-contract-only",
+              "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+              "unit": "unidad de prueba",
+              "period_start": null,
+              "period_end": null,
+              "partition": "test",
               "sample_size": 0,
               "limitations": [
                 "Datos sintéticos exclusivos de pruebas; no representan resultados científicos"
@@ -340,6 +359,86 @@
         ],
         "notes": [
           "Solo prueba"
+        ],
+        "series": [
+          {
+            "name": "fixture-observado",
+            "kind": "observado",
+            "origin": "2020-06-03",
+            "points": [
+              {
+                "date": "2020-06-04",
+                "value": 1
+              }
+            ],
+            "metadata": {
+              "model": "fixture-contract-only",
+              "artifact_version": "synthetic-test",
+              "source": "fixture-contract-only-validacion",
+              "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+              "unit": "registros sintéticos",
+              "period_start": "2020-06-04",
+              "period_end": "2020-06-04",
+              "partition": "validacion",
+              "sample_size": 1,
+              "limitations": [
+                "Datos sintéticos exclusivos de pruebas; no representan resultados científicos"
+              ],
+              "provisional": true
+            }
+          },
+          {
+            "name": "fixture-pronosticado",
+            "kind": "pronosticado",
+            "origin": "2020-06-03",
+            "points": [
+              {
+                "date": "2020-06-04",
+                "value": 2
+              }
+            ],
+            "metadata": {
+              "model": "fixture-contract-only",
+              "artifact_version": "synthetic-test",
+              "source": "fixture-contract-only-test",
+              "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+              "unit": "registros sintéticos",
+              "period_start": "2020-06-04",
+              "period_end": "2020-06-04",
+              "partition": "test",
+              "sample_size": 1,
+              "limitations": [
+                "Datos sintéticos exclusivos de pruebas; no representan resultados científicos"
+              ],
+              "provisional": true
+            }
+          },
+          {
+            "name": "fixture-residuo",
+            "kind": "residuo",
+            "origin": "2020-06-03",
+            "points": [
+              {
+                "date": "2020-06-04",
+                "value": -1
+              }
+            ],
+            "metadata": {
+              "model": "fixture-contract-only",
+              "artifact_version": "synthetic-test",
+              "source": "fixture-contract-only-test_retrospectivo",
+              "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+              "unit": "registros sintéticos",
+              "period_start": "2020-06-04",
+              "period_end": "2020-06-04",
+              "partition": "test_retrospectivo",
+              "sample_size": 1,
+              "limitations": [
+                "Datos sintéticos exclusivos de pruebas; no representan resultados científicos"
+              ],
+              "provisional": true
+            }
+          }
         ]
       },
       "metadata": {

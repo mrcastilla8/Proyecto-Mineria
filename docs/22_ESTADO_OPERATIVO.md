@@ -41,6 +41,16 @@ No se encontraron PR científicos al auditar el remoto; volver a consultar antes
 
 ## Puerta de exposición
 
+### Correcciones finales de plataforma
+
+**IMPLEMENTADO:** extensión compatible de `Evaluation.series` con fecha/valor finito, residuos negativos, origen opcional y metadata independiente por serie. OpenAPI y tipos TypeScript sincronizados; sin cambios a las quince operaciones, a `Point` ni a MD1/MD4. El cliente acepta evaluaciones anteriores sin series y valida las nuevas mediante AJV.
+
+**VALIDADO:** quince casos HTTP positivos con `TestClient`, uno por operación, incluyendo descubrimiento de proveedores MD1–MD4/Home, disponibilidad, manifest, delegación de argumentos y serialización Pydantic. Los dobles viven únicamente en `backend/tests/test_http_positive.py`; la importación se sustituye mediante monkeypatch durante cada fixture y el registro se limpia al terminar. Otro arranque sin esa sustitución verifica que producción no carga dobles. Las fixtures se identifican como `SYNTHETIC_CONTRACT_TEST_ONLY`; no son evidencia ni reemplazan pruebas de paridad. Se verifican residuos negativos, particiones separadas, compatibilidad sin series y rechazo de NaN/infinitos, también por HTTP. Las pruebas negativas anteriores permanecen vigentes.
+
+La ejecución completa actual se amplía a 38 pruebas backend y 17 pruebas frontend, además de los dos recorridos Windows/Playwright/axe. El pipeline existente las descubre sin modificar workflows. Las dependencias científicas y el ciclo de scripts se mantienen; la incorporación futura está precisada en `19_OPERACION_PLATAFORMA.md`.
+
+**PLAT-01–04 técnicamente listos para revisión e integración** al aprobar los checks del HEAD actual. La revisión física en proyector se realizará durante el ensayo integral y no bloquea por sí sola el merge de plataforma. **PLAT-05 permanece PARTIAL y abierta** por las entregas científicas, la paridad con notebooks, la medición con modelos cargados y el ensayo integral. Ninguna de esas dependencias bloquea estas correcciones independientes.
+
 Aplicar `12_GUION_EXPOSICION.md`: Inicio → perfil MD1 → regla MD2 → pronóstico histórico MD3 → cinco vecinos MD4. Para cada paso: fixture real verificada, respuesta trazable, unidad/partición visible, acción analítica útil, limitación y evaluación. Repetir offline tras instalación, revisar proyector físico y registrar consumo/latencias con todos los artefactos. El cierre verbal de CRISP-DM no añade pantalla.
 
 **PENDIENTE:** revisión humana y merge de PLAT-01–04; aceptación de contratos por los autores. **BLOQUEADO PARCIALMENTE PLAT-05:** prueba y demostración científica integral. Fase 6 incompleta hasta esa revisión y evidencia. El informe remoto de CI se consulta en cada PR; no confundir pruebas locales con checks remotos.
