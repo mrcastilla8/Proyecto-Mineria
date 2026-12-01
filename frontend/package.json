@@ -1,0 +1,45 @@
+{
+  "name": "hm-fashion-intelligence",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "prepare:views": "node scripts/register-views.mjs",
+    "dev": "npm run prepare:views && next dev --hostname 127.0.0.1",
+    "build": "npm run prepare:views && next build",
+    "start": "next start --hostname 127.0.0.1",
+    "lint": "eslint .",
+    "typecheck": "npm run prepare:views && tsc --noEmit",
+    "test": "vitest run",
+    "types:api": "openapi-typescript ../contracts/openapi.json -o src/lib/api-schema.ts",
+    "test:e2e": "playwright test"
+  },
+  "dependencies": {
+    "next": "16.4.6",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "tailwindcss": "^4.1.0",
+    "@tailwindcss/postcss": "^4.1.0",
+    "echarts": "^6.0.0",
+    "motion": "^12.0.0",
+    "lucide-react": "^0.577.0",
+    "@radix-ui/react-slot": "^1.2.0",
+    "@radix-ui/react-tooltip": "^1.2.0",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "tailwind-merge": "^3.0.0",
+    "ajv": "^8.17.1",
+    "ajv-formats": "^3.0.1"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.0",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "eslint": "^9.0.0",
+    "eslint-config-next": "16.4.6",
+    "openapi-typescript": "^7.0.0",
+    "vitest": "^3.2.0",
+    "@playwright/test": "^1.56.0",
+    "@axe-core/playwright": "^4.10.0"
+  }
+}

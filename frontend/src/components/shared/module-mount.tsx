@@ -1,0 +1,4 @@
+import { State } from "./state";
+export function ModuleMount({ module }: { module: { label: string; title: string; number: string } }) {
+  return <section className="module-mount"><p className="eyebrow">Fashion intelligence / {module.number}</p><h1>{module.title}</h1><p className="intro">Exploración académica de patrones en moda. Resultados históricos, evidencia y límites explícitos.</p><div className="section-rule"><span>{module.label}</span><span>Espacio de demostración</span></div><State kind="unavailable" title="Demostración no disponible" description="La vista de este módulo aún no ha sido integrada. No hay resultados científicos que mostrar." /><p className="footnote">Los resultados se habilitarán después de verificar los artefactos y su correspondencia con la evidencia original.</p></section>;
+}
