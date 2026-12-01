@@ -15,6 +15,7 @@ Este conjunto consolida el plan de implementación y los wireframes antes redact
 5. `08_CONTRATOS_API_PRELIMINARES.md` y `10_PRUEBAS_Y_ACEPTACION.md`: interfaces y validación de futuras entregas.
 6. `09_CRISPDM_FASE6.md`, `11_HOJA_DE_RUTA.md`, `12_GUION_EXPOSICION.md`: planificación y presentación.
 7. `13_RIESGOS_Y_DECISIONES.md`, `14_MATRIZ_DE_EVIDENCIAS.md`, `15_FUENTES_Y_FEEDBACK.md`: trazabilidad.
+8. `16_PLAN_TRABAJO_PARALELO_EQUIPO.md` y `17_MATRIZ_ISSUES.md`: reparto futuro e issues de planificación. Su publicación no autoriza implementación.
 
 ## Estados de especificación
 

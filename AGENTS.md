@@ -4,7 +4,7 @@
 
 1. La instrucción específica del usuario prevalece ante propuestas técnicas de estos documentos.
 2. `README.md` y `docs/00_INDICE_Y_PRECEDENCIA.md` señalan la documentación vigente. Archivos antiguos del proyecto no sustituyen estas decisiones.
-3. **Primera tarea autorizada:** inicializar documentación en `master`. No implementar aplicación en este encargo.
+3. **Estado:** el primer commit documental en `master` ya está completado. Una solicitud explícita posterior puede autorizar planificación, issues y documentación mediante rama y PR. La autorización de planificación no autoriza implementación.
 
 ## Prohibiciones en el primer commit
 
@@ -12,7 +12,7 @@
 - No crear `frontend/`, `backend/`, `src/`, `app/`, paquetes, lockfiles, HTML, CSS, JS/TS, Python, YAML, scripts, Docker, pruebas ejecutables, workflows ni archivos de configuración.
 - No copiar notebooks, Parquet, ZIP de modelos, ZIP de evidencias, capturas, credenciales ni informes privados de carpetas adyacentes.
 - No entrenar, cargar modelos serializados, instalar dependencias, descargar datasets ni ejecutar tareas de desarrollo.
-- No crear PR, issues, ramas auxiliares o despliegues para esta tarea. La entrega solicitada es un **primer commit documental en `master`**.
+- Las restricciones de esta sección describen el primer commit documental ya completado. Para encargos posteriores, seguir el alcance explícito del usuario; no inferir autorización de implementación por la existencia de issues o planes.
 - No usar force-push ni sobrescribir trabajo remoto. Si el repositorio no está vacío al operar, detenerse y reportar.
 
 ## Reglas de futuras fases (no autorizan ejecutarlas ahora)
