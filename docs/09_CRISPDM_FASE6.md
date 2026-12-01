@@ -33,4 +33,4 @@ La revisión evaluará cobertura de los cuatro objetivos, funcionamiento de cinc
 
 ## Estado hoy
 
-**Planificación documental completada; implementación, monitoreo instrumentado, pruebas en Windows y revisión final siguen pendientes.** No escribir que la fase 6 está terminada hasta disponer de esos resultados.
+**Plataforma compartida implementada en PR**, con health, medición local y pruebas Windows. Véase `22_ESTADO_OPERATIVO.md` para evidencia y bloqueos. Paridad de los cuatro módulos, monitoreo con modelos cargados, ensayo integral y revisión final siguen pendientes. La fase 6 no está terminada.

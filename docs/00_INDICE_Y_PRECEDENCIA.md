@@ -1,6 +1,6 @@
 # Índice, estado y precedencia
 
-**Versión documental:** 1.0 · **Fecha:** 30-11-2026 · **Estado:** especificación de preimplementación, sin código.
+**Versión documental:** 1.1 · **Fecha:** 01-12-2026 · **Estado:** plataforma compartida implementada en PR; integración científica pendiente.
 
 ## Documento rector
 
@@ -23,4 +23,4 @@ Este conjunto consolida el plan de implementación y los wireframes antes redact
 - **Preliminar:** nombres/rutas de los endpoints, layout fino, tiempos de respuesta, índices compactos.
 - **Pendiente de comprobación en implementación:** paridad exacta MD1, deserialización segura del refit SARIMA, alineación de los vectores MD4, rendimiento de 8 GB, origen autorizado de fotografías.
 
-Este repositorio es **documental por ahora**. Un documento que especifique un endpoint, layout, script o carpeta no implica que ese elemento ya exista.
+La implementación autorizada de plataforma se describe en `18_CONTRATO_CONGELADO.md` (reemplaza los contratos preliminares de 08), `19_OPERACION_PLATAFORMA.md`, `20_SISTEMA_COMPARTIDO.md`, `21_CLIENTE_Y_GRAFICOS.md` y `22_ESTADO_OPERATIVO.md`. Esos documentos rigen los detalles técnicos efectivamente implementados. Los documentos 01–17 mantienen alcance, protocolos científicos y fuentes históricas; sus referencias a «futuro» o «sin código» describen el estado anterior. La existencia de plataforma no certifica integración ni paridad de los módulos.

@@ -1,0 +1,54 @@
+name: Calidad de plataforma
+on:
+  pull_request:
+  push:
+    branches: [master, 'trabajo/castilla/**']
+permissions:
+  contents: read
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install -r backend/requirements.lock.txt
+      - run: ruff check backend scripts
+      - run: pytest backend/tests -q
+      - run: python scripts/check-privacy.py
+      - run: python scripts/export-openapi.py
+      - run: git diff --exit-code -- contracts/openapi.json
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run types:api
+      - run: git diff --exit-code -- src/lib/api-schema.ts
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: ./scripts/Setup.ps1
+      - run: npx playwright install chromium
+        working-directory: frontend
+      - run: ./scripts/Verify.ps1

@@ -2,11 +2,15 @@
 
 **Grupo 2 · Proyecto académico de Minería de Datos · CRISP-DM (fase 6: Despliegue)**
 
-Repositorio de **especificación documental** para una futura aplicación local que muestra y evalúa cuatro resultados de minería de datos sobre el dataset histórico H&M Personalized Fashion Recommendations. Este prototipo es académico e independiente; no representa un producto oficial de H&M.
+Plataforma local compartida para integrar cuatro objetivos de minería de datos sobre el dataset histórico H&M Personalized Fashion Recommendations. Este prototipo es académico e independiente; no representa un producto oficial de H&M.
 
 ## Estado
 
-**Documentación aprobada como punto de partida; aplicación no implementada.** Este primer commit debe contener exclusivamente Markdown. No hay backend, frontend, scripts, modelos, datasets ni infraestructura en ejecución.
+**IMPLEMENTADO:** contratos v1, FastAPI, Next.js, sistema visual, cliente validado, gráficos compartidos y automatización Windows/CI. **PENDIENTE:** revisión e integración de los PR de plataforma. **BLOQUEADO:** demostración científica integral hasta recibir MD1–MD4 e Inicio. No se incluyen modelos ni datasets. Los cinco destinos muestran indisponibilidad cuando sus vistas no están integradas.
+
+Preparación: `pwsh -File scripts/Setup.ps1` (Python 3.13, Node 24, PowerShell 7; Internet solo para instalar dependencias). Arranque: `pwsh -File scripts/Start.ps1`. Interfaz: http://localhost:3000; API: http://127.0.0.1:8000/api/v1; OpenAPI: http://127.0.0.1:8000/docs. Comprobar con `Check.ps1`, medir con `Measure.ps1` y detener con `Stop.ps1`. Establecer `HM_ARTIFACT_ROOT` fuera del repositorio cuando los autores integren artefactos verificados; `.env.example` no se carga automáticamente.
+
+Fuentes de implementación: [contrato congelado](docs/18_CONTRATO_CONGELADO.md), [operación local](docs/19_OPERACION_PLATAFORMA.md), [componentes visuales](docs/20_SISTEMA_COMPARTIDO.md), [cliente y gráficos](docs/21_CLIENTE_Y_GRAFICOS.md), [validaciones y bloqueos](docs/22_ESTADO_OPERATIVO.md). Los documentos 01–17 conservan decisiones de producto y evidencia histórica; sus frases de preimplementación describen el estado inicial.
 
 ## Producto que se diseñó
 
@@ -18,7 +22,7 @@ Repositorio de **especificación documental** para una futura aplicación local 
 
 Cada módulo tendrá una **Demostración** clara y una **Evaluación** accesible, sin saturar la pantalla principal. **No habrá sección independiente de Metodología en la navegación.** La metodología se documenta aquí y se menciona contextualmente donde sea pertinente.
 
-## Arquitectura objetivo (aún no desarrollada)
+## Arquitectura de plataforma
 
 | Capa | Decisión |
 |---|---|

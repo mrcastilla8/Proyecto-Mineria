@@ -6,25 +6,29 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Query
 
 from . import contracts as c
+from .provider import Provider
 
 router = APIRouter(prefix="/api/v1")
-providers = {}
+providers: dict[str, Provider] = {}
+dependency_failures: set[str] = set()
 
 
 def discover():
     providers.clear()
+    dependency_failures.clear()
     for name in ("md1", "md2", "md3", "md4", "home"):
         path = f"app.modules.{name}.provider"
         try:
             providers[name] = import_module(path).provider
         except ModuleNotFoundError as exc:
             if exc.name not in ("app.modules", f"app.modules.{name}", path):
-                raise
+                dependency_failures.add(name)
 
 
 def statuses():
     return {name: providers[name].status() if name in providers else c.ModuleStatus(
-        available=False, reason="Entrega del módulo pendiente") for name in ("md1", "md2", "md3", "md4")}
+        available=False, reason="Dependencia del módulo no instalada" if name in dependency_failures
+        else "Entrega del módulo pendiente") for name in ("md1", "md2", "md3", "md4")}
 
 
 async def invoke(module, operation, arguments=None):

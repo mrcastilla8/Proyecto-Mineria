@@ -7,6 +7,7 @@ export function useQuery<T>(load: (signal: AbortSignal) => Promise<T>): QuerySta
   const [state, setState] = useState<QueryState<T>>({ status: "loading" });
   useEffect(() => {
     const controller = new AbortController();
+    Promise.resolve().then(() => { if (!controller.signal.aborted) setState({ status: "loading" }); });
     load(controller.signal).then(data => { if (!controller.signal.aborted) setState({ status: "ready", data }); }).catch((cause: unknown) => {
       if (controller.signal.aborted) return;
       const error = cause instanceof ApiError ? cause : new ApiError(0, "unknown", "No se pudo completar la consulta");
