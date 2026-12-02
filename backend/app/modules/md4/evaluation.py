@@ -112,15 +112,48 @@ def _load_real_summary_evaluation(
         raise MD4ArtifactCorruptedError("md4_aporte_vs_jerarquia.csv está vacío")
 
     # Filtrar estrictamente el régimen completo @ k=5 documentado para la comparación SBERT/LSA/TFIDF.
-    selected = [
+    selected_rows = [
         r for r in rows if (r.get("regimen") or "").strip() == "completo" and (r.get("k") or "").strip() == "5"
     ]
-    if not selected:
+    if not selected_rows:
         raise MD4ArtifactCorruptedError("No existen filas regimen='completo', k=5 en md4_aporte_vs_jerarquia.csv")
 
-    order = {"SBERT": 0, "LSA": 1, "TFIDF": 2}
-    selected.sort(key=lambda r: order.get((r.get("modelo") or "").strip(), 99))
+    expected_models = ("SBERT", "LSA", "TFIDF")
+    by_model: dict[str, dict[str, str]] = {}
+    for row in selected_rows:
+        m = (row.get("modelo") or "").strip()
+        if not m:
+            raise MD4ArtifactCorruptedError("Fila sin modelo en md4_aporte_vs_jerarquia.csv")
+        if m in by_model:
+            raise MD4ArtifactCorruptedError(f"Fila duplicada para modelo {m} en regimen='completo', k=5")
+        by_model[m] = row
 
+    if set(by_model) != set(expected_models):
+        raise MD4ArtifactCorruptedError(
+            f"Modelos incompletos o inesperados en evaluación: {sorted(by_model)} vs {list(expected_models)}"
+        )
+
+    if counts_csv_path is None or not counts_csv_path.is_file():
+        raise MD4ArtifactCorruptedError(
+            f"Falta {EVAL_COUNTS_CSV_FILENAME} para verificar consistencia de conteos y denominadores"
+        )
+
+    with counts_csv_path.open("r", encoding="utf-8", newline="") as fh:
+        counts_rows = list(csv.DictReader(fh))
+    counts_by_model: dict[str, dict[str, str]] = {}
+    for crow in counts_rows:
+        if (crow.get("regimen") or "").strip() == "completo" and (crow.get("k") or "").strip() == "5":
+            cm = (crow.get("modelo") or "").strip()
+            if cm in counts_by_model:
+                raise MD4ArtifactCorruptedError(f"Fila duplicada en conteos para modelo {cm}")
+            counts_by_model[cm] = crow
+
+    if set(counts_by_model) != set(expected_models):
+        raise MD4ArtifactCorruptedError(
+            f"Modelos incompletos en {EVAL_COUNTS_CSV_FILENAME}: {sorted(counts_by_model)}"
+        )
+
+    selected = [by_model[m] for m in expected_models]
     summary_sha = sha256_file(summary_csv_path)
     base_limitations = [
         "Evaluación automática estructural sin evaluación humana completa (PPS/Kappa).",
@@ -143,7 +176,45 @@ def _load_real_summary_evaluation(
         d_val = _parse_optional_int(row.get("D"))
         if d_val is None or d_val <= 0:
             raise MD4ArtifactCorruptedError(f"Denominador D inválido en evaluación para {model_raw}")
-        sample_d = d_val
+        if sample_d is None:
+            sample_d = d_val
+        elif sample_d != d_val:
+            raise MD4ArtifactCorruptedError(
+                f"Denominador D inconsistente entre modelos: {sample_d} vs {d_val} ({model_raw})"
+            )
+
+        crow = counts_by_model[model_raw]
+        c_den = _parse_optional_int(crow.get("denominador"))
+        c_vec = _parse_optional_int(crow.get("vecinos"))
+        c_mg = _parse_optional_int(crow.get("macrogrupo_igual"))
+        c_tipo = _parse_optional_int(crow.get("tipo_igual"))
+        c_vac = _parse_optional_int(crow.get("vacantes"))
+        r_rec = _parse_optional_int(row.get("recuperados"))
+        r_vac = _parse_optional_int(row.get("vacantes"))
+        if None in (c_den, c_vec, c_mg, c_tipo, c_vac, r_rec, r_vac):
+            raise MD4ArtifactCorruptedError(f"Conteos inválidos en evaluación para {model_raw}")
+        assert c_den is not None and c_vec is not None and c_mg is not None and c_tipo is not None
+        if c_den != d_val or c_vec != r_rec or c_vac != r_vac:
+            raise MD4ArtifactCorruptedError(
+                f"Inconsistencia entre resumen y conteos para {model_raw}"
+            )
+
+        tcc_val = _parse_finite_float(row.get("TCC_at_k"), f"{model_label}:TCC_at_k")
+        tcmg_val = _parse_finite_float(row.get("TCMG_at_k_PROPUESTA"), f"{model_label}:TCMG_at_k_PROPUESTA")
+        tctipo_val = _parse_finite_float(row.get("TCTipo_at_k_PROPUESTA"), f"{model_label}:TCTipo_at_k_PROPUESTA")
+        if not math.isclose(c_vec / d_val, tcc_val, abs_tol=1e-6):
+            raise MD4ArtifactCorruptedError(
+                f"Inconsistencia TCC@5 para {model_raw}: {c_vec}/{d_val} != {tcc_val}"
+            )
+        if not math.isclose(c_mg / d_val, tcmg_val, abs_tol=1e-6):
+            raise MD4ArtifactCorruptedError(
+                f"Inconsistencia TCMG@5 para {model_raw}: {c_mg}/{d_val} != {tcmg_val}"
+            )
+        if not math.isclose(c_tipo / d_val, tctipo_val, abs_tol=1e-6):
+            raise MD4ArtifactCorruptedError(
+                f"Inconsistencia TCTipo@5 para {model_raw}: {c_tipo}/{d_val} != {tctipo_val}"
+            )
+
         estado_def = (row.get("estado_definiciones") or dict_estado).strip()
 
         for label, col_name, unit, is_proposed in metric_specs:
@@ -182,22 +253,22 @@ def _load_real_summary_evaluation(
         notes.append(
             f"Estado Semana 12 ({EVAL_STATUS_FILENAME}): {status_payload.get('estado', 'NO_DECLARADO')}; "
             f"invariantes_aprobadas={status_payload.get('invariantes_aprobadas')}, "
-            f"evaluacion_humana_real={status_payload.get('evaluacion_humana_real')}."
+            f"evaluacion_humana_real={status_payload.get('evaluacion_humana_real')}. "
+            "Nota: este estado refleja únicamente la ausencia de evaluación humana PPS/Kappa (fuera de alcance) "
+            "y no invalida la evaluación automática ni la demostración."
         )
     for key in ("TCC@k", "TCMG@k", "TCTipo@k"):
         if isinstance(formulas.get(key), str):
             notes.append(f"{key}: {formulas[key]}")
 
-    if counts_csv_path is not None and counts_csv_path.is_file():
-        with counts_csv_path.open("r", encoding="utf-8", newline="") as fh:
-            for crow in csv.DictReader(fh):
-                if (crow.get("regimen") or "").strip() == "completo" and (crow.get("k") or "").strip() == "5":
-                    notes.append(
-                        f"Conteos reales {crow.get('modelo')} @5 (regimen=completo): "
-                        f"vecinos={crow.get('vecinos')}/{crow.get('denominador')}, "
-                        f"mismo_macrogrupo={crow.get('macrogrupo_igual')}, "
-                        f"mismo_tipo={crow.get('tipo_igual')}, vacantes={crow.get('vacantes')}."
-                    )
+    for model_raw in expected_models:
+        crow = counts_by_model[model_raw]
+        notes.append(
+            f"Conteos reales {crow.get('modelo')} @5 (regimen=completo): "
+            f"vecinos={crow.get('vecinos')}/{crow.get('denominador')}, "
+            f"mismo_macrogrupo={crow.get('macrogrupo_igual')}, "
+            f"mismo_tipo={crow.get('tipo_igual')}, vacantes={crow.get('vacantes')}."
+        )
 
     notes.extend(base_limitations)
 

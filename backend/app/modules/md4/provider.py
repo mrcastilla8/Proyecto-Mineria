@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
@@ -14,6 +16,7 @@ from app.core import contracts as c
 
 from .artifacts import (
     DEFAULT_SBERT_MODEL,
+    MANIFEST_FILENAME,
     PRODUCTION_INVARIANTS,
     MD4ArtifactConfigError,
     MD4ArtifactCorruptedError,
@@ -48,9 +51,11 @@ class MD4Provider:
 
     def __init__(self) -> None:
         self._lock = Lock()
+        self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="md4-worker")
         self._state: _LoadedState | None = None
         self._last_error: str | None = None
         self._last_env: str | None = None
+        self._last_probe_sig: tuple[bool, int | None] | None = None
         self._invariants: MD4Invariants | None = PRODUCTION_INVARIANTS
         self._require_manifest: bool = True
 
@@ -67,14 +72,29 @@ class MD4Provider:
             self._state = None
             self._last_error = None
             self._last_env = None
+            self._last_probe_sig = None
 
     def reset(self) -> None:
         with self._lock:
             self._state = None
             self._last_error = None
             self._last_env = None
+            self._last_probe_sig = None
             self._invariants = PRODUCTION_INVARIANTS
             self._require_manifest = True
+
+    @staticmethod
+    def _probe_signature() -> tuple[bool, int | None]:
+        try:
+            md4_dir = resolve_md4_dir()
+        except (MD4ArtifactConfigError, MD4ArtifactMissingError):
+            return (False, None)
+        manifest_path = md4_dir / MANIFEST_FILENAME
+        try:
+            mtime = manifest_path.stat().st_mtime_ns if manifest_path.is_file() else None
+        except OSError:
+            mtime = None
+        return (True, mtime)
 
     def _build_artifacts_metadata(
         self,
@@ -128,12 +148,18 @@ class MD4Provider:
         with self._lock:
             if self._state is not None and self._state.root_env == current_env:
                 return self._state
-            if self._last_error is not None and self._last_env == current_env:
+            current_sig = self._probe_signature()
+            if (
+                self._last_error is not None
+                and self._last_env == current_env
+                and self._last_probe_sig == current_sig
+            ):
                 return None
 
             self._state = None
             self._last_error = None
             self._last_env = current_env
+            self._last_probe_sig = current_sig
 
             try:
                 md4_dir = resolve_md4_dir()
@@ -229,7 +255,10 @@ class MD4Provider:
         )
 
     async def invoke(self, operation: str, arguments: dict[str, Any]) -> Any:
-        state = self._ensure_loaded()
+        loop = asyncio.get_running_loop()
+        state = self._state
+        if state is None or state.root_env != os.environ.get("HM_ARTIFACT_ROOT"):
+            state = await loop.run_in_executor(self._executor, self._ensure_loaded)
         if state is None:
             raise HTTPException(503, self._last_error or "Módulo MD4 no disponible")
 
@@ -238,11 +267,14 @@ class MD4Provider:
             ptype = arguments.get("product_type_name")
             offset = int(arguments.get("offset", 0))
             limit = int(arguments.get("limit", 20))
-            page = state.catalog.search(
-                q=q,
-                product_type_name=str(ptype) if ptype is not None else None,
-                offset=offset,
-                limit=limit,
+            page = await loop.run_in_executor(
+                self._executor,
+                lambda: state.catalog.search(
+                    q=q,
+                    product_type_name=str(ptype) if ptype is not None else None,
+                    offset=offset,
+                    limit=limit,
+                ),
             )
             return c.Scientific[c.ArticlePage](
                 data=page,
@@ -253,7 +285,10 @@ class MD4Provider:
             article_id = str(arguments.get("article_id") or "")
             top_k = int(arguments.get("top_k", 5))
             try:
-                similarity = state.engine.find_similar(article_id, top_k=top_k)
+                similarity = await loop.run_in_executor(
+                    self._executor,
+                    lambda: state.engine.find_similar(article_id, top_k=top_k),
+                )
             except KeyError as exc:
                 raise HTTPException(404, "Artículo no encontrado en el catálogo MD4") from exc
             return c.Scientific[c.Similarity](
