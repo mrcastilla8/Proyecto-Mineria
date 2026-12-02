@@ -107,7 +107,12 @@ export function EvaluationPanel() {
                 return (
                   <tr key={`${item.name}-${item.metadata.partition}-${item.metadata.unit}`}>
                     <th scope="row">{model}</th>
-                    <td>{metricName}</td>
+                    <td>
+                      {metricName}
+                      {item.metadata.provisional && (
+                        <span className="ml-2 text-xs text-warning">(provisional)</span>
+                      )}
+                    </td>
                     <td>{number(item.value, 4)}</td>
                     <td>{item.metadata.unit}</td>
                     <td>

@@ -122,7 +122,7 @@ export default function Md4SimilarityView() {
 
   function handleSearchSubmit(event: React.FormEvent) {
     event.preventDefault();
-    const err = validateSearchTerm(queryInput);
+    const err = validateSearchTerm(queryInput) ?? validateSearchTerm(typeInput);
     if (err) {
       setInputError(err);
       return;
@@ -130,7 +130,7 @@ export default function Md4SimilarityView() {
     setInputError(undefined);
     setSubmitted(prev => ({
       q: queryInput.trim(),
-      productTypeName: typeInput,
+      productTypeName: typeInput.trim(),
       offset: 0,
       nonce: prev.nonce + 1,
     }));
@@ -189,21 +189,22 @@ export default function Md4SimilarityView() {
                 />
               </div>
 
-              <div className="field md:col-span-4">
-                <label htmlFor="md4-product-type">Tipo de producto</label>
-                <select
+              <div className="md:col-span-4">
+                <Field
                   id="md4-product-type"
+                  label="Tipo de producto"
+                  list="md4-product-types"
+                  placeholder="Ej. Vest top, Trousers, Bra"
                   value={typeInput}
+                  maxLength={100}
+                  hint="Filtra todo el catálogo por product_type_name."
                   onChange={event => setTypeInput(event.target.value)}
-                >
-                  <option value="">Todos los tipos disponibles</option>
+                />
+                <datalist id="md4-product-types">
                   {knownTypes.map(ptype => (
-                    <option key={ptype} value={ptype}>
-                      {ptype}
-                    </option>
+                    <option key={ptype} value={ptype} />
                   ))}
-                </select>
-                <small>Filtro por product_type_name del catálogo auditado.</small>
+                </datalist>
               </div>
 
               <div className="md:col-span-3 flex flex-wrap gap-2">
