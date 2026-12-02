@@ -1,4 +1,4 @@
-"""Carga y validación de evidencias automáticas de evaluación MD4."""
+"""Carga y validación rigurosa de evidencias automáticas de evaluación MD4."""
 
 from __future__ import annotations
 
@@ -13,9 +13,12 @@ from typing import Any
 from app.core import contracts as c
 
 from .artifacts import (
-    EVAL_CSV_FILENAME,
+    EVAL_COUNTS_CSV_FILENAME,
     EVAL_DICT_FILENAME,
+    EVAL_STATUS_FILENAME,
+    EVAL_SUMMARY_CSV_FILENAME,
     MD4ArtifactCorruptedError,
+    sha256_file,
 )
 
 
@@ -23,6 +26,16 @@ from .artifacts import (
 class MD4EvaluationData:
     evaluation: c.Evaluation
     metadata: c.Metadata
+
+
+_ALLOWED_PARTITIONS = {
+    "desarrollo",
+    "entrenamiento",
+    "validacion",
+    "test",
+    "test_retrospectivo",
+    "no_aplica",
+}
 
 
 def _parse_finite_float(raw: Any, label: str) -> float:
@@ -68,17 +81,143 @@ def _parse_optional_date(raw: Any) -> date | None:
     return date.fromisoformat(text)
 
 
-def _normalize_partition(raw: Any) -> str:
-    allowed = {
-        "desarrollo",
-        "entrenamiento",
-        "validacion",
-        "test",
-        "test_retrospectivo",
-        "no_aplica",
-    }
-    text = str(raw or "validacion").strip().lower()
-    return text if text in allowed else "validacion"
+def _normalize_partition(raw: Any, *, default: str = "no_aplica") -> str:
+    if raw is None or not str(raw).strip():
+        return default
+    text = str(raw).strip().lower()
+    if text not in _ALLOWED_PARTITIONS:
+        raise MD4ArtifactCorruptedError(f"Partición científica no reconocida: {text}")
+    return text
+
+
+def _load_real_summary_evaluation(
+    *,
+    summary_csv_path: Path,
+    counts_csv_path: Path | None,
+    eval_dict_path: Path,
+    eval_status_path: Path | None,
+    artifact_version: str,
+) -> MD4EvaluationData:
+    dict_payload = json.loads(eval_dict_path.read_text(encoding="utf-8"))
+    formulas = dict_payload.get("formulas") or {}
+    dict_estado = str(dict_payload.get("estado") or "DEFINICIONES_POR_RATIFICAR")
+
+    status_payload: dict[str, Any] = {}
+    if eval_status_path is not None and eval_status_path.is_file():
+        status_payload = json.loads(eval_status_path.read_text(encoding="utf-8"))
+
+    with summary_csv_path.open("r", encoding="utf-8", newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    if not rows:
+        raise MD4ArtifactCorruptedError("md4_aporte_vs_jerarquia.csv está vacío")
+
+    # Filtrar estrictamente el régimen completo @ k=5 documentado para la comparación SBERT/LSA/TFIDF.
+    selected = [
+        r for r in rows if (r.get("regimen") or "").strip() == "completo" and (r.get("k") or "").strip() == "5"
+    ]
+    if not selected:
+        raise MD4ArtifactCorruptedError("No existen filas regimen='completo', k=5 en md4_aporte_vs_jerarquia.csv")
+
+    order = {"SBERT": 0, "LSA": 1, "TFIDF": 2}
+    selected.sort(key=lambda r: order.get((r.get("modelo") or "").strip(), 99))
+
+    summary_sha = sha256_file(summary_csv_path)
+    base_limitations = [
+        "Evaluación automática estructural sin evaluación humana completa (PPS/Kappa).",
+        "No demuestra preferencia humana, eficacia comercial ni personalización por usuario.",
+        "TF-IDF y LSA (200D) figuran solo como comparadores históricos offline; la demo ejecuta SBERT precomputado.",
+    ]
+
+    metrics: list[c.Metric] = []
+    sample_d: int | None = None
+
+    metric_specs = [
+        ("TCC@5 (cobertura top-5)", "TCC_at_k", "proporción de cobertura @5", False),
+        ("TCMG@5 (mismo macrogrupo)", "TCMG_at_k_PROPUESTA", "proporción mismo macrogrupo @5", True),
+        ("TCTipo@5 (mismo tipo)", "TCTipo_at_k_PROPUESTA", "proporción mismo product_type_name @5", True),
+    ]
+
+    for row in selected:
+        model_raw = (row.get("modelo") or "").strip()
+        model_label = "TF-IDF" if model_raw == "TFIDF" else model_raw
+        d_val = _parse_optional_int(row.get("D"))
+        if d_val is None or d_val <= 0:
+            raise MD4ArtifactCorruptedError(f"Denominador D inválido en evaluación para {model_raw}")
+        sample_d = d_val
+        estado_def = (row.get("estado_definiciones") or dict_estado).strip()
+
+        for label, col_name, unit, is_proposed in metric_specs:
+            val = _parse_finite_float(row.get(col_name), f"{model_label}:{col_name}")
+            if not (0.0 <= val <= 1.0):
+                raise MD4ArtifactCorruptedError(
+                    f"Métrica de proporción fuera de rango [0, 1] para {model_label}:{col_name}"
+                )
+            lims = list(base_limitations)
+            if is_proposed:
+                lims.append(f"Definición marcada en evidencia original como {estado_def}.")
+            metrics.append(
+                c.Metric(
+                    name=f"{model_label} · {label}",
+                    value=val,
+                    metadata=c.Metadata(
+                        model=model_label,
+                        artifact_version=artifact_version,
+                        source=EVAL_SUMMARY_CSV_FILENAME,
+                        sha256=summary_sha,
+                        unit=unit,
+                        period_start=None,
+                        period_end=None,
+                        partition="no_aplica",
+                        sample_size=d_val,
+                        limitations=lims,
+                        provisional=is_proposed,
+                    ),
+                )
+            )
+
+    notes: list[str] = [
+        f"Estado de definiciones en {EVAL_DICT_FILENAME}: {dict_estado}.",
+    ]
+    if status_payload:
+        notes.append(
+            f"Estado Semana 12 ({EVAL_STATUS_FILENAME}): {status_payload.get('estado', 'NO_DECLARADO')}; "
+            f"invariantes_aprobadas={status_payload.get('invariantes_aprobadas')}, "
+            f"evaluacion_humana_real={status_payload.get('evaluacion_humana_real')}."
+        )
+    for key in ("TCC@k", "TCMG@k", "TCTipo@k"):
+        if isinstance(formulas.get(key), str):
+            notes.append(f"{key}: {formulas[key]}")
+
+    if counts_csv_path is not None and counts_csv_path.is_file():
+        with counts_csv_path.open("r", encoding="utf-8", newline="") as fh:
+            for crow in csv.DictReader(fh):
+                if (crow.get("regimen") or "").strip() == "completo" and (crow.get("k") or "").strip() == "5":
+                    notes.append(
+                        f"Conteos reales {crow.get('modelo')} @5 (regimen=completo): "
+                        f"vecinos={crow.get('vecinos')}/{crow.get('denominador')}, "
+                        f"mismo_macrogrupo={crow.get('macrogrupo_igual')}, "
+                        f"mismo_tipo={crow.get('tipo_igual')}, vacantes={crow.get('vacantes')}."
+                    )
+
+    notes.extend(base_limitations)
+
+    envelope_meta = c.Metadata(
+        model="SBERT all-MiniLM-L6-v2 (comparado vs LSA 200D y TF-IDF)",
+        artifact_version=artifact_version,
+        source=f"{EVAL_SUMMARY_CSV_FILENAME} + {EVAL_DICT_FILENAME}",
+        sha256=summary_sha,
+        unit="proporción estructural @5 (30 consultas × 5 vecinos, D=150)",
+        period_start=None,
+        period_end=None,
+        partition="no_aplica",
+        sample_size=sample_d,
+        limitations=base_limitations,
+        provisional=True,
+    )
+    return MD4EvaluationData(
+        evaluation=c.Evaluation(metrics=metrics, notes=notes, series=[]),
+        metadata=envelope_meta,
+    )
 
 
 def load_md4_evaluation(
@@ -87,8 +226,20 @@ def load_md4_evaluation(
     eval_dict_path: Path,
     eval_csv_sha256: str,
     artifact_version: str,
+    eval_summary_csv_path: Path | None = None,
+    eval_counts_csv_path: Path | None = None,
+    eval_status_json_path: Path | None = None,
 ) -> MD4EvaluationData:
-    """Construye c.Evaluation exclusivamente desde evidencias verificadas en disco."""
+    """Construye c.Evaluation exclusivamente desde evidencias verificadas en disco sin inventar metadatos."""
+    if eval_summary_csv_path is not None and eval_summary_csv_path.is_file():
+        return _load_real_summary_evaluation(
+            summary_csv_path=eval_summary_csv_path,
+            counts_csv_path=eval_counts_csv_path,
+            eval_dict_path=eval_dict_path,
+            eval_status_path=eval_status_json_path,
+            artifact_version=artifact_version,
+        )
+
     try:
         dict_payload = json.loads(eval_dict_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -97,11 +248,11 @@ def load_md4_evaluation(
     if not isinstance(dict_payload, dict):
         raise MD4ArtifactCorruptedError("md4_diccionario_metricas.json debe ser un objeto JSON")
 
-    metric_defs = dict_payload.get("metrics", dict_payload)
+    metric_defs = dict_payload.get("metrics") or dict_payload.get("formulas") or {}
     if not isinstance(metric_defs, dict):
         metric_defs = {}
 
-    default_partition = _normalize_partition(dict_payload.get("partition", "validacion"))
+    default_partition = _normalize_partition(dict_payload.get("partition"), default="no_aplica")
     default_sample_size = _parse_optional_int(dict_payload.get("sample_size"))
     default_period_start = _parse_optional_date(dict_payload.get("period_start"))
     default_period_end = _parse_optional_date(dict_payload.get("period_end"))
@@ -109,7 +260,7 @@ def load_md4_evaluation(
     if not isinstance(default_limitations, list) or not all(isinstance(x, str) for x in default_limitations):
         default_limitations = [
             "Evaluación automática estructural sobre catálogo; no mide preferencia humana ni eficacia comercial.",
-            "Sin evaluación humana PPS/Kappa; TF-IDF y LSA figuran solo como comparadores históricos de evaluación.",
+            "Sin evaluación humana PPS/Kappa; TF-IDF y LSA figuran solo como comparadores históricos.",
         ]
 
     try:
@@ -126,7 +277,7 @@ def load_md4_evaluation(
     lowered = {f.strip().lower(): f for f in fieldnames}
     col_model = lowered.get("model") or lowered.get("modelo")
     if not col_model:
-        raise MD4ArtifactCorruptedError("Falta columna model/modelo en md4_comparacion_topk_modelos.csv")
+        raise MD4ArtifactCorruptedError("Falta columna model/modelo en CSV de evaluación MD4")
 
     col_metric = lowered.get("metric") or lowered.get("metrica")
     col_value = lowered.get("value") or lowered.get("valor")
@@ -145,19 +296,25 @@ def load_md4_evaluation(
             meta_def = metric_defs.get(metric_name, {})
             if not isinstance(meta_def, dict):
                 meta_def = {}
-            unit = (
-                (row.get(col_unit) or "").strip() if col_unit else ""
-            ) or str(meta_def.get("unit") or "proporción")
+            unit = ((row.get(col_unit) or "").strip() if col_unit else "") or str(
+                meta_def.get("unit") or ""
+            )
+            if not unit:
+                raise MD4ArtifactCorruptedError(f"Unidad no declarada en evidencia para {metric_name}")
             partition = _normalize_partition(
-                (row.get(col_part) if col_part else None) or meta_def.get("partition") or default_partition
+                (row.get(col_part) if col_part else None) or meta_def.get("partition"),
+                default=default_partition,
             )
-            sample_size = (
-                _parse_optional_int(row.get(col_n)) if col_n else None
-            )
+            sample_size = _parse_optional_int(row.get(col_n)) if col_n else None
             if sample_size is None:
                 sample_size = _parse_optional_int(meta_def.get("sample_size")) or default_sample_size
 
-            lims = meta_def.get("limitations") if isinstance(meta_def.get("limitations"), list) else default_limitations
+            lims = (
+                meta_def.get("limitations")
+                if isinstance(meta_def.get("limitations"), list)
+                else default_limitations
+            )
+            is_prov = bool(meta_def.get("provisional", dict_payload.get("provisional", False)))
             metrics.append(
                 c.Metric(
                     name=f"{model_name} · {metric_name}",
@@ -165,7 +322,7 @@ def load_md4_evaluation(
                     metadata=c.Metadata(
                         model=model_name,
                         artifact_version=artifact_version,
-                        source=EVAL_CSV_FILENAME,
+                        source=eval_csv_path.name,
                         sha256=eval_csv_sha256,
                         unit=unit,
                         period_start=default_period_start,
@@ -173,7 +330,7 @@ def load_md4_evaluation(
                         partition=partition,  # type: ignore[arg-type]
                         sample_size=sample_size,
                         limitations=list(lims),
-                        provisional=bool(dict_payload.get("provisional", False)),
+                        provisional=is_prov,
                     ),
                 )
             )
@@ -199,7 +356,10 @@ def load_md4_evaluation(
             model_name = (row.get(col_model) or "").strip()
             if not model_name:
                 raise MD4ArtifactCorruptedError("Fila de evaluación sin nombre de modelo")
-            row_part = _normalize_partition((row.get(col_part) if col_part else None) or default_partition)
+            row_part = _normalize_partition(
+                row.get(col_part) if col_part else None,
+                default=default_partition,
+            )
             row_n = _parse_optional_int(row.get(col_n)) if col_n else default_sample_size
             for mcol in metric_cols:
                 raw_val = row.get(mcol)
@@ -209,14 +369,17 @@ def load_md4_evaluation(
                 meta_def = metric_defs.get(mcol, {})
                 if not isinstance(meta_def, dict):
                     meta_def = {}
-                unit = str(meta_def.get("unit") or "proporción")
-                partition = _normalize_partition(meta_def.get("partition") or row_part)
+                unit = str(meta_def.get("unit") or "")
+                if not unit:
+                    raise MD4ArtifactCorruptedError(f"Unidad no declarada en diccionario para {mcol}")
+                partition = _normalize_partition(meta_def.get("partition"), default=row_part)
                 sample_size = _parse_optional_int(meta_def.get("sample_size")) or row_n
                 lims = (
                     meta_def.get("limitations")
                     if isinstance(meta_def.get("limitations"), list)
                     else default_limitations
                 )
+                is_prov = bool(meta_def.get("provisional", dict_payload.get("provisional", False)))
                 metrics.append(
                     c.Metric(
                         name=f"{model_name} · {mcol}",
@@ -224,7 +387,7 @@ def load_md4_evaluation(
                         metadata=c.Metadata(
                             model=model_name,
                             artifact_version=artifact_version,
-                            source=EVAL_CSV_FILENAME,
+                            source=eval_csv_path.name,
                             sha256=eval_csv_sha256,
                             unit=unit,
                             period_start=default_period_start,
@@ -232,7 +395,7 @@ def load_md4_evaluation(
                             partition=partition,  # type: ignore[arg-type]
                             sample_size=sample_size,
                             limitations=list(lims),
-                            provisional=bool(dict_payload.get("provisional", False)),
+                            provisional=is_prov,
                         ),
                     )
                 )
@@ -253,6 +416,8 @@ def load_md4_evaluation(
                 if formula:
                     line += f" (fórmula: {formula})"
                 notes.append(line)
+        elif isinstance(defn, str):
+            notes.append(f"{key}: {defn}")
     notes.extend(
         [
             "El modo interactivo ejecuta exclusivamente SBERT (all-MiniLM-L6-v2, 384D) sobre vectores precomputados.",
@@ -264,7 +429,7 @@ def load_md4_evaluation(
     envelope_meta = c.Metadata(
         model="SBERT all-MiniLM-L6-v2 (comparado vs LSA y TF-IDF)",
         artifact_version=artifact_version,
-        source=f"{EVAL_CSV_FILENAME} + {EVAL_DICT_FILENAME}",
+        source=f"{eval_csv_path.name} + {eval_dict_path.name}",
         sha256=eval_csv_sha256,
         unit="métricas automáticas top-5",
         period_start=default_period_start,
@@ -279,3 +444,6 @@ def load_md4_evaluation(
         evaluation=c.Evaluation(metrics=metrics, notes=notes, series=[]),
         metadata=envelope_meta,
     )
+
+
+__all__ = ["EVAL_COUNTS_CSV_FILENAME", "EVAL_STATUS_FILENAME", "EVAL_SUMMARY_CSV_FILENAME", "MD4EvaluationData", "load_md4_evaluation"]

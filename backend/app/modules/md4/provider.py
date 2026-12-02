@@ -14,11 +14,13 @@ from app.core import contracts as c
 
 from .artifacts import (
     DEFAULT_SBERT_MODEL,
+    PRODUCTION_INVARIANTS,
     MD4ArtifactConfigError,
     MD4ArtifactCorruptedError,
     MD4ArtifactMissingError,
     MD4ArtifactPaths,
     MD4AuditResult,
+    MD4Invariants,
     audit_md4_artifacts,
     locate_md4_files,
     resolve_md4_dir,
@@ -26,7 +28,7 @@ from .artifacts import (
 from .catalog import MD4Catalog
 from .engine import COSINE_TOLERANCE, CosineSimilarityEngine
 from .evaluation import MD4EvaluationData, load_md4_evaluation
-from .npy_reader import load_npy
+from .npy_reader import HAS_NUMPY, load_npy
 
 
 @dataclass(slots=True)
@@ -49,12 +51,30 @@ class MD4Provider:
         self._state: _LoadedState | None = None
         self._last_error: str | None = None
         self._last_env: str | None = None
+        self._invariants: MD4Invariants | None = PRODUCTION_INVARIANTS
+        self._require_manifest: bool = True
+
+    def configure_for_test(
+        self,
+        *,
+        invariants: MD4Invariants | None = None,
+        require_manifest: bool = True,
+    ) -> None:
+        """Permite configurar invariantes específicas únicamente para fixtures sintéticas en tests."""
+        with self._lock:
+            self._invariants = invariants
+            self._require_manifest = require_manifest
+            self._state = None
+            self._last_error = None
+            self._last_env = None
 
     def reset(self) -> None:
         with self._lock:
             self._state = None
             self._last_error = None
             self._last_env = None
+            self._invariants = PRODUCTION_INVARIANTS
+            self._require_manifest = True
 
     def _build_artifacts_metadata(
         self,
@@ -65,13 +85,26 @@ class MD4Provider:
             "Catálogo histórico H&M sin fotografías ni URLs verificadas.",
             "Sin evaluación humana PPS/Kappa; similitud puramente textual entre artículos.",
         ]
-        entries = [
+        entries: list[tuple[str, str, str, int | None]] = [
             (paths.catalog.name, "Catálogo índice MD4", "artículos", audit.article_count),
-            (paths.embeddings.name, f"Embeddings SBERT {DEFAULT_SBERT_MODEL}", "vectores 384D/D", audit.unique_text_count),
+            (
+                paths.embeddings.name,
+                f"Embeddings SBERT {DEFAULT_SBERT_MODEL}",
+                f"vectores {audit.embedding_dim}D",
+                audit.unique_text_count,
+            ),
             (paths.mapping.name, "Mapping artículo a texto único", "índices", audit.article_count),
-            (paths.eval_csv.name, "Comparación automática top-k", "métricas top-5", None),
+            (paths.eval_csv.name, "Comparación automática top-k", "rankings top-k", None),
             (paths.eval_dict.name, "Diccionario de métricas MD4", "definiciones", None),
         ]
+        if paths.eval_summary_csv is not None:
+            entries.append(
+                (paths.eval_summary_csv.name, "Resumen aporte vs jerarquía", "proporciones @5/@10", None)
+            )
+        if paths.eval_status_json is not None:
+            entries.append(
+                (paths.eval_status_json.name, "Estado de evaluación Semana 12", "estado", None)
+            )
         return [
             c.Metadata(
                 model=model_label,
@@ -87,6 +120,7 @@ class MD4Provider:
                 provisional=False,
             )
             for filename, model_label, unit, sample_size in entries
+            if filename in audit.sha256
         ]
 
     def _ensure_loaded(self) -> _LoadedState | None:
@@ -104,16 +138,26 @@ class MD4Provider:
             try:
                 md4_dir = resolve_md4_dir()
                 paths = locate_md4_files(md4_dir)
-                audit = audit_md4_artifacts(md4_dir, expected_dim=None)
-                catalog = MD4Catalog.load(paths.catalog)
-                embeddings = load_npy(paths.embeddings)
+                # Cuando HAS_NUMPY es False y el manifest SHA-256 ya valida el archivo,
+                # CosineSimilarityEngine verifica finitud/normas en una sola pasada al cargar.
+                audit = audit_md4_artifacts(
+                    md4_dir,
+                    invariants=self._invariants,
+                    require_manifest=self._require_manifest,
+                    full_vector_scan=HAS_NUMPY,
+                )
                 mapping = load_npy(paths.mapping)
+                catalog = MD4Catalog.load(paths.catalog, mapping_array=mapping)
+                embeddings = load_npy(paths.embeddings)
                 engine = CosineSimilarityEngine(catalog, embeddings, mapping)
                 eval_data = load_md4_evaluation(
                     eval_csv_path=paths.eval_csv,
                     eval_dict_path=paths.eval_dict,
                     eval_csv_sha256=audit.sha256[paths.eval_csv.name],
                     artifact_version=audit.artifact_version,
+                    eval_summary_csv_path=paths.eval_summary_csv,
+                    eval_counts_csv_path=paths.eval_counts_csv,
+                    eval_status_json_path=paths.eval_status_json,
                 )
                 artifacts_meta = self._build_artifacts_metadata(paths, audit)
                 self._state = _LoadedState(
@@ -167,7 +211,7 @@ class MD4Provider:
 
     def _similarity_metadata(self, state: _LoadedState) -> c.Metadata:
         return c.Metadata(
-            model=f"Sentence-BERT {DEFAULT_SBERT_MODEL} ({state.audit.embedding_dim}D)",
+            model=f"{DEFAULT_SBERT_MODEL} ({state.audit.embedding_dim}D)",
             artifact_version=state.audit.artifact_version,
             source=state.paths.embeddings.name,
             sha256=state.audit.sha256[state.paths.embeddings.name],
@@ -178,7 +222,7 @@ class MD4Provider:
             sample_size=state.audit.unique_text_count,
             limitations=[
                 "Similitud puramente textual basada en vectores precomputados; no es personalización por cliente.",
-                f"Excluye artículo origen y textos idénticos; desempate lexicográfico con tolerancia {COSINE_TOLERANCE:.0e}.",
+                f"Excluye artículo origen y textos idénticos; orden exacto float32 y desempate lexicográfico (tolerancia de paridad {COSINE_TOLERANCE:.0e}).",
                 "El score coseno no representa probabilidad ni porcentaje de preferencia humana.",
             ],
             provisional=False,
