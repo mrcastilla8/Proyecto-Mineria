@@ -14,6 +14,52 @@ const STOPWORDS = new Set([
   "con", "para", "por", "una", "uno", "unos", "unas", "los", "las", "del", "que", "sin",
 ]);
 
+/**
+ * Coordina solicitudes de similitud para evitar carreras y respuestas fuera de orden.
+ * Invalida solicitudes previas al cambiar el artículo origen, iniciar otra consulta o desmontar.
+ */
+export class SimilarityRequestTracker {
+  private currentRequestId = 0;
+  private activeOriginId: string | null = null;
+  private controller: AbortController | null = null;
+
+  get originId(): string | null {
+    return this.activeOriginId;
+  }
+
+  selectOrigin(articleId: string | null): void {
+    this.controller?.abort();
+    this.controller = null;
+    this.currentRequestId += 1;
+    this.activeOriginId = articleId;
+  }
+
+  begin(articleId: string): { requestId: number; signal: AbortSignal } {
+    this.controller?.abort();
+    const nextController = new AbortController();
+    this.controller = nextController;
+    this.currentRequestId += 1;
+    this.activeOriginId = articleId;
+    return { requestId: this.currentRequestId, signal: nextController.signal };
+  }
+
+  isCurrent(requestId: number, responseOriginId?: string): boolean {
+    if (requestId !== this.currentRequestId) return false;
+    if (this.activeOriginId === null) return false;
+    if (responseOriginId !== undefined && responseOriginId !== this.activeOriginId) {
+      return false;
+    }
+    return true;
+  }
+
+  dispose(): void {
+    this.controller?.abort();
+    this.controller = null;
+    this.currentRequestId += 1;
+    this.activeOriginId = null;
+  }
+}
+
 export function formatCosine(value: number): string {
   return number(value, 4);
 }
@@ -90,8 +136,11 @@ export function groupEvaluationMetrics(
     string,
     {
       unit: string;
-      partition: string;
-      metadata: ScientificMetadata;
+      partition: ScientificMetadata["partition"];
+      provisional: boolean;
+      sources: Set<string>;
+      limitations: Set<string>;
+      baseMeta: ScientificMetadata;
       models: string[];
       metricNames: string[];
       values: Map<string, number>;
@@ -101,18 +150,25 @@ export function groupEvaluationMetrics(
   for (const item of evaluation.metrics) {
     const unit = item.metadata.unit || fallbackMetadata.unit;
     const partition = item.metadata.partition || fallbackMetadata.partition;
-    const key = `${unit}::${partition}`;
+    const provisional = item.metadata.provisional;
+    const key = `${unit}::${partition}::${provisional}`;
     let group = groups.get(key);
     if (!group) {
       group = {
         unit,
         partition,
-        metadata: item.metadata,
+        provisional,
+        sources: new Set([item.metadata.source]),
+        limitations: new Set(item.metadata.limitations),
+        baseMeta: item.metadata,
         models: [],
         metricNames: [],
         values: new Map(),
       };
       groups.set(key, group);
+    } else {
+      group.sources.add(item.metadata.source);
+      for (const lim of item.metadata.limitations) group.limitations.add(lim);
     }
     const { model, metricName } = parseMetricLabel(item);
     if (!group.models.includes(model)) group.models.push(model);
@@ -128,6 +184,12 @@ export function groupEvaluationMetrics(
       name: metricName,
       values: group.models.map(model => group.values.get(`${model}::${metricName}`) ?? null),
     })),
-    metadata: group.metadata,
+    metadata: {
+      ...group.baseMeta,
+      model: group.models.join(" vs "),
+      source: Array.from(group.sources).join(" · "),
+      limitations: Array.from(group.limitations),
+      provisional: group.provisional,
+    },
   }));
 }

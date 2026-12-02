@@ -12,6 +12,7 @@ import { useQuery } from "@/lib/use-query";
 import { ArticleCard } from "./components/article-card";
 import { EvaluationPanel } from "./components/evaluation-panel";
 import {
+  SimilarityRequestTracker,
   explainSimilarity,
   extractProductTypes,
   validateSearchTerm,
@@ -50,7 +51,8 @@ export default function Md4SimilarityView() {
   const [preparedCases, setPreparedCases] = useState<Article[]>([]);
   const [selectedArticle, setSelectedArticle] = useState<Article | null>(null);
   const [similarityState, setSimilarityState] = useState<SimilarityState>({ status: "idle" });
-  const simAbortRef = useRef<AbortController | null>(null);
+  const [tracker] = useState(() => new SimilarityRequestTracker());
+  const handledNonceRef = useRef<number>(-1);
 
   const loadArticles = useCallback(
     (signal: AbortSignal) => {
@@ -70,45 +72,72 @@ export default function Md4SimilarityView() {
 
   useEffect(() => {
     if (articlesQuery.status !== "ready") return;
-    const items = articlesQuery.data.data.items;
-    if (items.length === 0) return;
+    if (handledNonceRef.current === submitted.nonce) return;
+    handledNonceRef.current = submitted.nonce;
 
+    const items = articlesQuery.data.data.items;
     const batchTypes = extractProductTypes(items);
+
     Promise.resolve().then(() => {
-      setKnownTypes(previous =>
-        Array.from(new Set([...previous, ...batchTypes])).sort((a, b) => a.localeCompare(b, "es"))
-      );
-      setPreparedCases(previous => (previous.length > 0 ? previous : items.slice(0, 4)));
-      setSelectedArticle(previous => previous ?? items[0]);
+      if (batchTypes.length > 0) {
+        setKnownTypes(previous =>
+          Array.from(new Set([...previous, ...batchTypes])).sort((a, b) => a.localeCompare(b, "es"))
+        );
+      }
+      if (items.length > 0) {
+        setPreparedCases(previous => (previous.length > 0 ? previous : items.slice(0, 4)));
+      }
+      setSelectedArticle(previous => {
+        if (items.length === 0) {
+          tracker.selectOrigin(null);
+          setSimilarityState({ status: "idle" });
+          return null;
+        }
+        if (previous && items.some(item => item.article_id === previous.article_id)) {
+          return previous;
+        }
+        const nextOrigin = items[0];
+        tracker.selectOrigin(nextOrigin.article_id);
+        setSimilarityState({ status: "idle" });
+        return nextOrigin;
+      });
     });
-  }, [articlesQuery]);
+  }, [articlesQuery, submitted.nonce, tracker]);
 
   useEffect(() => {
     return () => {
-      simAbortRef.current?.abort();
+      tracker.dispose();
     };
-  }, []);
+  }, [tracker]);
+
+  const selectOriginArticle = useCallback((article: Article) => {
+    tracker.selectOrigin(article.article_id);
+    setSelectedArticle(article);
+    setSimilarityState({ status: "idle" });
+  }, [tracker]);
 
   const runSimilarity = useCallback(async (article: Article) => {
-    simAbortRef.current?.abort();
-    const controller = new AbortController();
-    simAbortRef.current = controller;
+    const { requestId, signal } = tracker.begin(article.article_id);
     setSelectedArticle(article);
     setSimilarityState({ status: "loading", articleId: article.article_id });
 
     try {
       const response = await api.md4.similar(
         { article_id: article.article_id, top_k: 5 },
-        { signal: controller.signal }
+        { signal }
       );
-      if (controller.signal.aborted) return;
+      if (!tracker.isCurrent(requestId, response.data.origin)) {
+        return;
+      }
       setSimilarityState({
         status: "ready",
         data: response.data,
         metadata: response.metadata,
       });
     } catch (cause) {
-      if (controller.signal.aborted) return;
+      if (signal.aborted || !tracker.isCurrent(requestId, article.article_id)) {
+        return;
+      }
       const err =
         cause instanceof ApiError
           ? cause
@@ -118,7 +147,7 @@ export default function Md4SimilarityView() {
         error: err,
       });
     }
-  }, []);
+  }, [tracker]);
 
   function handleSearchSubmit(event: React.FormEvent) {
     event.preventDefault();
@@ -128,6 +157,8 @@ export default function Md4SimilarityView() {
       return;
     }
     setInputError(undefined);
+    tracker.selectOrigin(null);
+    setSimilarityState({ status: "idle" });
     setSubmitted(prev => ({
       q: queryInput.trim(),
       productTypeName: typeInput.trim(),
@@ -140,6 +171,8 @@ export default function Md4SimilarityView() {
     setQueryInput("");
     setTypeInput("");
     setInputError(undefined);
+    tracker.selectOrigin(null);
+    setSimilarityState({ status: "idle" });
     setSubmitted(prev => ({ q: "", productTypeName: "", offset: 0, nonce: prev.nonce + 1 }));
   }
 
@@ -147,6 +180,14 @@ export default function Md4SimilarityView() {
   const catalogMeta = articlesQuery.status === "ready" ? articlesQuery.data.metadata : null;
   const hasPrev = (page?.offset ?? 0) > 0;
   const hasNext = page ? page.offset + page.items.length < page.total : false;
+  const readyMatchesSelected =
+    similarityState.status === "ready" &&
+    selectedArticle !== null &&
+    similarityState.data.origin === selectedArticle.article_id;
+  const loadingMatchesSelected =
+    similarityState.status === "loading" &&
+    selectedArticle !== null &&
+    similarityState.articleId === selectedArticle.article_id;
 
   const demonstration = (
     <div>
@@ -276,10 +317,7 @@ export default function Md4SimilarityView() {
                           <li key={item.article_id}>
                             <button
                               type="button"
-                              onClick={() => {
-                                setSelectedArticle(item);
-                                setSimilarityState({ status: "idle" });
-                              }}
+                              onClick={() => selectOriginArticle(item)}
                               aria-pressed={isSelected}
                               className={`w-full text-left rounded border p-3 transition-colors ${
                                 isSelected
@@ -359,10 +397,10 @@ export default function Md4SimilarityView() {
                       </p>
                       <Button
                         type="button"
-                        disabled={similarityState.status === "loading"}
+                        disabled={loadingMatchesSelected}
                         onClick={() => void runSimilarity(selectedArticle)}
                       >
-                        {similarityState.status === "loading"
+                        {loadingMatchesSelected
                           ? "Consultando vecinos…"
                           : "Consultar 5 similares"}
                       </Button>
@@ -378,13 +416,15 @@ export default function Md4SimilarityView() {
               </Panel>
 
               <Panel title="Artículos textualmente similares (Top-5 SBERT)">
-                {similarityState.status === "idle" && (
+                {(similarityState.status === "idle" ||
+                  (similarityState.status === "ready" && !readyMatchesSelected) ||
+                  (similarityState.status === "loading" && !loadingMatchesSelected)) && (
                   <p className="text-sm text-muted">
                     Presione «Consultar 5 similares» o seleccione un caso real para obtener los vecinos por similitud coseno.
                   </p>
                 )}
 
-                {similarityState.status === "loading" && (
+                {loadingMatchesSelected && (
                   <div className="grid gap-3" aria-busy="true" aria-label="Consultando vecinos SBERT">
                     <div className="h-32 rounded border border-border bg-elevated animate-pulse" />
                     <div className="h-32 rounded border border-border bg-elevated animate-pulse" />
@@ -417,7 +457,7 @@ export default function Md4SimilarityView() {
                   />
                 )}
 
-                {similarityState.status === "ready" && (
+                {readyMatchesSelected && similarityState.status === "ready" && (
                   <div className="grid gap-4">
                     {similarityState.data.neighbors.length === 0 ? (
                       <State
