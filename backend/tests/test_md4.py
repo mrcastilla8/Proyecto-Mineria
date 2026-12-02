@@ -9,14 +9,17 @@ import json
 import math
 import os
 import time
+import importlib.util
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from app.core import routes
 from app.main import app
 from app.modules.md4.artifacts import (
+    CATALOG_DERIVED_COLUMNS,
     CATALOG_FILENAMES,
     EMBEDDINGS_FILENAME,
     EVAL_COUNTS_CSV_FILENAME,
@@ -26,6 +29,7 @@ from app.modules.md4.artifacts import (
     EVAL_SUMMARY_CSV_FILENAME,
     MANIFEST_FILENAME,
     MAPPING_FILENAME,
+    PARQUET_DIRECT_COLUMNS,
     PRODUCTION_INVARIANTS,
     MD4ArtifactCorruptedError,
     MD4ArtifactMissingError,
@@ -33,6 +37,7 @@ from app.modules.md4.artifacts import (
     audit_md4_artifacts,
     prepare_md4_artifacts,
     sha256_file,
+    verify_catalog_against_parquet,
 )
 from app.modules.md4.catalog import MD4Catalog
 from app.modules.md4.engine import COSINE_TOLERANCE, CosineSimilarityEngine
@@ -684,11 +689,16 @@ def test_evaluation_real_summary_schema_and_unavailable_state(monkeypatch, tmp_p
         routes.providers.clear()
 
 
-def test_promotion_rollback_restores_previous_version_on_injected_error(tmp_path):
-    """Regresión MD4-AUD-10: fallo en medio de la publicación revierte a la generación previa."""
-    raw_dir = tmp_path / "raw"
-    raw_dir.mkdir()
-    src_csv = raw_dir / "articles.csv"
+def _write_prepare_sources(
+    base_dir: Path,
+    *,
+    tag: str,
+    emb_rows: list[list[float]],
+    map_rows: list[int],
+    metric_value: str,
+) -> tuple[Path, Path, Path, Path, Path]:
+    base_dir.mkdir(parents=True, exist_ok=True)
+    src_csv = base_dir / "articles.csv"
     with src_csv.open("w", encoding="utf-8", newline="") as fh:
         writer = csv.DictWriter(
             fh,
@@ -698,67 +708,106 @@ def test_promotion_rollback_restores_previous_version_on_injected_error(tmp_path
         writer.writerow(
             {
                 "article_id": "0108775015",
-                "prod_name": "Strap top",
+                "prod_name": f"Strap top {tag}",
                 "product_type_name": "Vest top",
                 "colour_group_name": "Black",
-                "detail_desc": "Jersey top",
-                "fila_texto_unico": "0",
+                "detail_desc": f"Jersey top {tag}",
+                "fila_texto_unico": str(map_rows[0]),
             }
         )
         writer.writerow(
             {
                 "article_id": "0108775044",
-                "prod_name": "Strap top B",
+                "prod_name": f"Strap top B {tag}",
                 "product_type_name": "Vest top",
                 "colour_group_name": "White",
-                "detail_desc": "Ribbed strap top",
-                "fila_texto_unico": "1",
+                "detail_desc": f"Ribbed strap top {tag}",
+                "fila_texto_unico": str(map_rows[1]),
             }
         )
-    emb_src = raw_dir / "emb.npy"
-    map_src = raw_dir / "map.npy"
-    save_npy_f32(emb_src, [[1.0, 0.0], [0.8, 0.6]])
-    save_npy_i32(map_src, [0, 1])
-    eval_csv = raw_dir / "eval.csv"
-    eval_csv.write_text("model,metric,value\nSBERT,cobertura_top5,1.0\n", encoding="utf-8")
-    eval_dict = raw_dir / "eval.json"
+    emb_src = base_dir / "emb.npy"
+    map_src = base_dir / "map.npy"
+    save_npy_f32(emb_src, emb_rows)
+    save_npy_i32(map_src, map_rows)
+    eval_csv = base_dir / "eval.csv"
+    eval_csv.write_text(f"model,metric,value\nSBERT,cobertura_top5,{metric_value}\n", encoding="utf-8")
+    eval_dict = base_dir / "eval.json"
     eval_dict.write_text(
-        json.dumps({"partition": "no_aplica", "sample_size": 2, "metrics": {"cobertura_top5": {"unit": "proporción"}}}),
+        json.dumps(
+            {
+                "partition": "no_aplica",
+                "sample_size": 2,
+                "version_tag": tag,
+                "metrics": {"cobertura_top5": {"unit": "proporción"}},
+            }
+        ),
         encoding="utf-8",
+    )
+    return src_csv, emb_src, map_src, eval_csv, eval_dict
+
+
+def test_promotion_rollback_restores_previous_version_on_injected_error(tmp_path):
+    """Regresión MD4-AUD-10 / AUD-17: tras promover al menos un archivo v2, fallo revierte todo a v1."""
+    v1_csv, v1_emb, v1_map, v1_ev_csv, v1_ev_json = _write_prepare_sources(
+        tmp_path / "raw_v1",
+        tag="v1",
+        emb_rows=[[1.0, 0.0], [0.8, 0.6]],
+        map_rows=[0, 1],
+        metric_value="1.0",
+    )
+    v2_csv, v2_emb, v2_map, v2_ev_csv, v2_ev_json = _write_prepare_sources(
+        tmp_path / "raw_v2",
+        tag="v2",
+        emb_rows=[[0.6, 0.8], [0.0, 1.0]],
+        map_rows=[1, 0],
+        metric_value="0.9",
     )
 
     out_dir = tmp_path / "published" / "md4"
     prepare_md4_artifacts(
-        catalog_source=src_csv,
-        embeddings_source=emb_src,
-        mapping_source=map_src,
-        eval_csv_source=eval_csv,
-        eval_dict_source=eval_dict,
+        catalog_source=v1_csv,
+        embeddings_source=v1_emb,
+        mapping_source=v1_map,
+        eval_csv_source=v1_ev_csv,
+        eval_dict_source=v1_ev_json,
         output_dir=out_dir,
         artifact_version="v1-estable",
         invariants=None,
         expected_dim=2,
     )
-    v1_hash = sha256_file(out_dir / CATALOG_FILENAMES[0])
+    v1_hashes = {
+        p.name: sha256_file(p)
+        for p in out_dir.iterdir()
+        if p.is_file()
+    }
+    assert MANIFEST_FILENAME in v1_hashes
+    assert len(v1_hashes) == 6
 
-    # Inyecta PermissionError cuando comienza la promoción de la nueva generación v2.
-    calls = 0
+    # Permitir que el primer archivo v2 llegue realmente a out_dir y fallar en el segundo reemplazo.
+    promote_calls = 0
+    promoted_to_dest: list[str] = []
 
     def failing_replace(src: Path, dst: Path):
-        nonlocal calls
-        calls += 1
-        # Las primeras llamadas mueven v1 a respaldo; fallar en la 2.ª promoción hacia out_dir.
-        if dst.parent == out_dir and calls >= 7:
-            raise PermissionError("Archivo bloqueado simulado en Windows")
+        nonlocal promote_calls
+        if dst.parent == out_dir:
+            promote_calls += 1
+            if promote_calls == 1:
+                os.replace(src, dst)
+                assert dst.is_file()
+                assert sha256_file(dst) != v1_hashes[dst.name]
+                promoted_to_dest.append(dst.name)
+                return None
+            if promote_calls >= 2:
+                raise PermissionError("Archivo bloqueado simulado en Windows durante promoción")
         return os.replace(src, dst)
 
-    with pytest.raises(PermissionError):
+    with pytest.raises(PermissionError, match="durante promoción"):
         prepare_md4_artifacts(
-            catalog_source=src_csv,
-            embeddings_source=emb_src,
-            mapping_source=map_src,
-            eval_csv_source=eval_csv,
-            eval_dict_source=eval_dict,
+            catalog_source=v2_csv,
+            embeddings_source=v2_emb,
+            mapping_source=v2_map,
+            eval_csv_source=v2_ev_csv,
+            eval_dict_source=v2_ev_json,
             output_dir=out_dir,
             artifact_version="v2-fallida",
             invariants=None,
@@ -766,9 +815,78 @@ def test_promotion_rollback_restores_previous_version_on_injected_error(tmp_path
             _replace_fn=failing_replace,
         )
 
+    assert len(promoted_to_dest) == 1
+    assert [p.name for p in out_dir.iterdir() if p.is_dir()] == []
+    assert {p.name for p in out_dir.iterdir() if p.is_file()} == set(v1_hashes.keys())
+    for fname, expected_hash in v1_hashes.items():
+        assert sha256_file(out_dir / fname) == expected_hash
+
     restored = audit_md4_artifacts(out_dir, invariants=None, require_manifest=True)
     assert restored.artifact_version == "v1-estable"
-    assert restored.sha256[CATALOG_FILENAMES[0]] == v1_hash
+    assert restored.sha256[CATALOG_FILENAMES[0]] == v1_hashes[CATALOG_FILENAMES[0]]
+
+
+def test_promotion_rollback_restores_previous_version_on_backup_error(tmp_path):
+    """Regresión AUD-17: si falla durante la fase de respaldo previo, revierte archivos ya respaldados."""
+    v1_csv, v1_emb, v1_map, v1_ev_csv, v1_ev_json = _write_prepare_sources(
+        tmp_path / "raw_v1",
+        tag="v1",
+        emb_rows=[[1.0, 0.0], [0.8, 0.6]],
+        map_rows=[0, 1],
+        metric_value="1.0",
+    )
+    v2_csv, v2_emb, v2_map, v2_ev_csv, v2_ev_json = _write_prepare_sources(
+        tmp_path / "raw_v2",
+        tag="v2",
+        emb_rows=[[0.6, 0.8], [0.0, 1.0]],
+        map_rows=[1, 0],
+        metric_value="0.9",
+    )
+
+    out_dir = tmp_path / "published_backup_fail" / "md4"
+    prepare_md4_artifacts(
+        catalog_source=v1_csv,
+        embeddings_source=v1_emb,
+        mapping_source=v1_map,
+        eval_csv_source=v1_ev_csv,
+        eval_dict_source=v1_ev_json,
+        output_dir=out_dir,
+        artifact_version="v1-estable",
+        invariants=None,
+        expected_dim=2,
+    )
+    v1_hashes = {p.name: sha256_file(p) for p in out_dir.iterdir() if p.is_file()}
+
+    backup_calls = 0
+
+    def failing_backup_replace(src: Path, dst: Path):
+        nonlocal backup_calls
+        if dst.parent != out_dir:
+            backup_calls += 1
+            if backup_calls >= 2:
+                raise PermissionError("Archivo bloqueado simulado durante respaldo")
+        return os.replace(src, dst)
+
+    with pytest.raises(PermissionError, match="durante respaldo"):
+        prepare_md4_artifacts(
+            catalog_source=v2_csv,
+            embeddings_source=v2_emb,
+            mapping_source=v2_map,
+            eval_csv_source=v2_ev_csv,
+            eval_dict_source=v2_ev_json,
+            output_dir=out_dir,
+            artifact_version="v2-fallida",
+            invariants=None,
+            expected_dim=2,
+            _replace_fn=failing_backup_replace,
+        )
+
+    assert [p.name for p in out_dir.iterdir() if p.is_dir()] == []
+    assert {p.name for p in out_dir.iterdir() if p.is_file()} == set(v1_hashes.keys())
+    for fname, expected_hash in v1_hashes.items():
+        assert sha256_file(out_dir / fname) == expected_hash
+    restored = audit_md4_artifacts(out_dir, invariants=None, require_manifest=True)
+    assert restored.artifact_version == "v1-estable"
 
 
 def test_strict_scientific_identity_rejects_incompatible_model_and_unverified_alignment(tmp_path):
@@ -890,3 +1008,116 @@ def test_provider_recovers_after_fixing_artifacts_without_changing_env(monkeypat
         assert provider.status().available is True
     finally:
         provider.reset()
+
+
+def test_http_cold_start_blocks_event_loop_via_sync_routes_status_while_warm_does_not(monkeypatch, tmp_path):
+    """Regresión AUD-18 / AUD-12: documenta el bloqueo en frío por routes.py y el progreso HTTP en caliente."""
+    import app.modules.md4.provider as provider_mod
+
+    _write_synthetic_md4_bundle(tmp_path)
+    monkeypatch.setenv("HM_ARTIFACT_ROOT", str(tmp_path))
+    previous_providers = dict(routes.providers)
+    routes.providers["md4"] = provider
+    provider.configure_for_test(invariants=None, require_manifest=True)
+
+    original_audit = provider_mod.audit_md4_artifacts
+
+    def slow_cold_audit(*args, **kwargs):
+        time.sleep(0.25)
+        return original_audit(*args, **kwargs)
+
+    try:
+        # 1. Arranque en frío: routes.invoke() llama a provider.status() de forma síncrona antes del executor.
+        monkeypatch.setattr(provider_mod, "audit_md4_artifacts", slow_cold_audit)
+
+        async def run_cold_scenario():
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                t0 = time.perf_counter()
+
+                async def trigger_cold():
+                    res = await client.get("/api/v1/md4/articulos")
+                    return res, time.perf_counter() - t0
+
+                async def light_probe():
+                    await asyncio.sleep(0.01)
+                    res = await client.get("/api/v1/manifest")
+                    return res, time.perf_counter() - t0
+
+                cold_task = asyncio.create_task(trigger_cold())
+                probe_task = asyncio.create_task(light_probe())
+                return await asyncio.gather(cold_task, probe_task)
+
+        (res_cold, _cold_elapsed), (res_probe, cold_probe_elapsed) = asyncio.run(run_cold_scenario())
+        assert res_cold.status_code == 200
+        assert res_probe.status_code == 200
+        assert cold_probe_elapsed >= 0.20
+
+        # 2. Estado caliente (preinicializado): provider.status() retorna en caché y /evaluacion progresa antes que /similares.
+        monkeypatch.setattr(provider_mod, "audit_md4_artifacts", original_audit)
+        state = provider._state
+        assert state is not None
+        original_find = state.engine.find_similar
+
+        def slow_warm_find(article_id: str, *, top_k: int = 5):
+            time.sleep(0.25)
+            return original_find(article_id, top_k=top_k)
+
+        monkeypatch.setattr(state.engine, "find_similar", slow_warm_find)
+
+        async def run_warm_scenario():
+            order: list[str] = []
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                t0 = time.perf_counter()
+
+                async def run_slow_http():
+                    res = await client.post("/api/v1/md4/similares", json={"article_id": "0000000001", "top_k": 5})
+                    order.append("slow")
+                    return res, time.perf_counter() - t0
+
+                async def run_fast_http():
+                    await asyncio.sleep(0.02)
+                    res = await client.get("/api/v1/md4/evaluacion")
+                    order.append("fast")
+                    return res, time.perf_counter() - t0
+
+                slow_task = asyncio.create_task(run_slow_http())
+                fast_task = asyncio.create_task(run_fast_http())
+                (res_slow, slow_elapsed), (res_fast, fast_elapsed) = await asyncio.gather(slow_task, fast_task)
+                return order, res_slow, slow_elapsed, res_fast, fast_elapsed
+
+        order, res_slow, slow_elapsed, res_fast, fast_elapsed = asyncio.run(run_warm_scenario())
+        assert res_slow.status_code == 200
+        assert res_fast.status_code == 200
+        assert order == ["fast", "slow"]
+        assert fast_elapsed < slow_elapsed
+    finally:
+        provider.reset()
+        routes.providers.clear()
+        routes.providers.update(previous_providers)
+
+
+def test_parquet_crosscheck_marks_omitted_explicitly_when_pyarrow_unavailable(monkeypatch, tmp_path):
+    """Regresión AUD-19: declara explícitamente omisión y columnas esperadas/derivadas sin pyarrow."""
+    cat_path = tmp_path / CATALOG_FILENAMES[0]
+    with gzip.open(cat_path, mode="wt", encoding="utf-8", newline="") as fh:
+        fh.write("article_id,product_code,prod_name,product_type_name,product_group_name,descripcion_normalizada,fila_texto_unico\n")
+        fh.write("0108775015,108775,Strap top,Vest top,Garment Upper body,Jersey top,0\n")
+    pq_path = tmp_path / "articles_preparado.parquet"
+    pq_path.write_bytes(b"PAR1synthetic")
+
+    real_find_spec = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name, package=None: None if name == "pyarrow" else real_find_spec(name, package),
+    )
+
+    result = verify_catalog_against_parquet(cat_path, pq_path)
+    assert result["status"] == "omitted_pyarrow_not_installed"
+    assert result["executed"] is False
+    assert result["rows_checked"] == 0
+    assert result["compared_columns"] == []
+    assert result["comparable_columns_expected"] == list(PARQUET_DIRECT_COLUMNS)
+    assert result["derived_catalog_columns"] == list(CATALOG_DERIVED_COLUMNS)
