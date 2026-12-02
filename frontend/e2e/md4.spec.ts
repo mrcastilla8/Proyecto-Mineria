@@ -251,6 +251,183 @@ test.describe("MD4 Similitud semántica", () => {
     await expect(page.getByText("Vecino Exclusivo de A")).toHaveCount(0);
   });
 
+  test("sincroniza catálogo y origen en búsquedas rápidas, página vacía y paginación sin mostrar vecinos de otro origen", async ({ page }) => {
+    const page1Items = Array.from({ length: 12 }, (_, idx) => ({
+      article_id: `00000001${String(idx + 1).padStart(2, "0")}`,
+      name: idx === 0 ? "Prenda Inicial Uno" : `Prenda Página Uno ${idx + 1}`,
+      product_type_name: "Shirt",
+      color: "Black",
+      description: `Descripción página 1 #${idx + 1}`,
+    }));
+    const page2Items = [
+      {
+        article_id: "0000000201",
+        name: "Prenda Página Dos",
+        product_type_name: "Trousers",
+        color: "Blue",
+        description: "Pantalón página 2",
+      },
+    ];
+    const searchAlphaItem = {
+      article_id: "0000000301",
+      name: "Búsqueda Lenta Alfa",
+      product_type_name: "Jacket",
+      color: "Green",
+      description: "Chaqueta alfa",
+    };
+    const searchBetaItem = {
+      article_id: "0000000401",
+      name: "Búsqueda Rápida Beta",
+      product_type_name: "Dress",
+      color: "Red",
+      description: "Vestido beta",
+    };
+
+    await page.route("**/api/v1/md4/articulos*", async route => {
+      const url = new URL(route.request().url());
+      const q = (url.searchParams.get("q") ?? "").trim().toLowerCase();
+      const offset = Number(url.searchParams.get("offset") ?? "0");
+
+      if (q === "alfa") {
+        await new Promise(resolve => setTimeout(resolve, 650));
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            data: { items: [searchAlphaItem], total: 1, offset: 0, limit: 12 },
+            metadata: SYNTHETIC_META,
+          }),
+        });
+        return;
+      }
+
+      if (q === "beta") {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            data: { items: [searchBetaItem], total: 1, offset: 0, limit: 12 },
+            metadata: SYNTHETIC_META,
+          }),
+        });
+        return;
+      }
+
+      if (q === "vacio") {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            data: { items: [], total: 0, offset: 0, limit: 12 },
+            metadata: SYNTHETIC_META,
+          }),
+        });
+        return;
+      }
+
+      const items = offset >= 12 ? page2Items : page1Items;
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          data: { items, total: 13, offset, limit: 12 },
+          metadata: SYNTHETIC_META,
+        }),
+      });
+    });
+
+    await page.route("**/api/v1/md4/similares", async route => {
+      const payload = route.request().postDataJSON() as { article_id?: string };
+      if (payload.article_id === "0000000101") {
+        await new Promise(resolve => setTimeout(resolve, 650));
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            data: {
+              origin: "0000000101",
+              neighbors: [
+                {
+                  article: {
+                    article_id: "0000000901",
+                    name: "Vecino Exclusivo Página Uno",
+                    product_type_name: "Shirt",
+                    color: "Black",
+                    description: "Solo pertenece a 0000000101",
+                  },
+                  cosine: 0.92,
+                },
+              ],
+            },
+            metadata: { ...SYNTHETIC_META, unit: "similitud coseno [-1, 1]" },
+          }),
+        });
+        return;
+      }
+
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          data: {
+            origin: payload.article_id ?? "0000000201",
+            neighbors: [
+              {
+                article: {
+                  article_id: "0000000902",
+                  name: "Vecino Exclusivo Página Dos",
+                  product_type_name: "Trousers",
+                  color: "Blue",
+                  description: "Solo pertenece a 0000000201",
+                },
+                cosine: 0.89,
+              },
+            ],
+          },
+          metadata: { ...SYNTHETIC_META, unit: "similitud coseno [-1, 1]" },
+        }),
+      });
+    });
+
+    // 1. Cargar catálogo inicial y verificar origen seleccionado.
+    await page.goto("/similitud");
+    await expect(page.getByText("Mostrando 1–12 de 13 artículos")).toBeVisible();
+    await expect(page.getByText("ID 0000000101")).toBeVisible();
+
+    // 5 y 6. Lanzar consulta lenta de similitud en página 1 y navegar inmediatamente a página 2.
+    await page.getByRole("button", { name: "Consultar 5 similares" }).click();
+    await page.getByRole("button", { name: "Siguiente" }).click();
+    await expect(page.getByText("Mostrando 13–13 de 13 artículos")).toBeVisible();
+    await expect(page.getByText("ID 0000000201")).toBeVisible();
+    await page.waitForTimeout(800);
+    await expect(page.getByText("Vecino Exclusivo Página Uno")).toHaveCount(0);
+    await expect(page.getByText("ID 0000000201")).toBeVisible();
+
+    // 2. Buscar un artículo diferente y comprobar listado y origen seleccionado.
+    const searchInput = page.getByLabel("Nombre o article_id (10 dígitos)");
+    await searchInput.fill("alfa");
+    await page.getByRole("button", { name: "Buscar" }).click();
+    await expect(page.getByText("ID 0000000301")).toBeVisible();
+    await expect(page.getByText("Mostrando 1–1 de 1 artículos")).toBeVisible();
+
+    // 3. Cambiar rápidamente entre dos búsquedas (primera lenta, segunda rápida).
+    await searchInput.fill("alfa");
+    await page.getByRole("button", { name: "Buscar" }).click();
+    await searchInput.fill("beta");
+    await page.getByRole("button", { name: "Buscar" }).click();
+    await expect(page.getByText("ID 0000000401")).toBeVisible();
+    await page.waitForTimeout(800);
+    await expect(page.getByText("ID 0000000401")).toBeVisible();
+    await expect(page.getByText("Búsqueda Lenta Alfa")).toHaveCount(0);
+
+    // 4. Obtener página vacía tras tener un origen seleccionado.
+    await searchInput.fill("vacio");
+    await page.getByRole("button", { name: "Buscar" }).click();
+    await expect(page.getByText("Sin artículos coincidentes")).toBeVisible();
+    await expect(page.getByText("Ningún artículo seleccionado")).toBeVisible();
+    await expect(page.getByText("ID 0000000401")).toHaveCount(0);
+  });
+
   for (const size of [{ width: 1366, height: 768 }, { width: 1440, height: 900 }]) {
     test(`recorrido real extremo a extremo sin interceptar API ${size.width}x${size.height}`, async ({ page, request }) => {
       const healthRes = await request.get("http://127.0.0.1:8000/api/v1/health");

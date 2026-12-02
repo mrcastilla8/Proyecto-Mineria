@@ -53,17 +53,19 @@ export default function Md4SimilarityView() {
   const [similarityState, setSimilarityState] = useState<SimilarityState>({ status: "idle" });
   const [tracker] = useState(() => new SimilarityRequestTracker());
   const handledNonceRef = useRef<number>(-1);
+  const selectedArticleIdRef = useRef<string | null>(null);
 
   const loadArticles = useCallback(
-    (signal: AbortSignal) => {
-      void submitted.nonce;
+    async (signal: AbortSignal) => {
+      const requestNonce = submitted.nonce;
       const params: { q?: string; product_type_name?: string; offset?: number; limit?: number } = {
         offset: submitted.offset,
         limit: PAGE_LIMIT,
       };
       if (submitted.q.trim()) params.q = submitted.q.trim();
       if (submitted.productTypeName.trim()) params.product_type_name = submitted.productTypeName.trim();
-      return api.md4.articles(params, { signal });
+      const response = await api.md4.articles(params, { signal });
+      return { nonce: requestNonce, response };
     },
     [submitted]
   );
@@ -72,11 +74,27 @@ export default function Md4SimilarityView() {
 
   useEffect(() => {
     if (articlesQuery.status !== "ready") return;
-    if (handledNonceRef.current === submitted.nonce) return;
-    handledNonceRef.current = submitted.nonce;
+    const { nonce, response } = articlesQuery.data;
+    if (nonce !== submitted.nonce) return;
+    if (handledNonceRef.current === nonce) return;
+    handledNonceRef.current = nonce;
 
-    const items = articlesQuery.data.data.items;
+    const items = response.data.items;
     const batchTypes = extractProductTypes(items);
+    const currentSelectedId = selectedArticleIdRef.current;
+    const nextOrigin =
+      items.length === 0
+        ? null
+        : currentSelectedId
+          ? items.find(item => item.article_id === currentSelectedId) ?? items[0]
+          : items[0];
+    const nextOriginId = nextOrigin?.article_id ?? null;
+    const originChanged = nextOriginId !== currentSelectedId;
+    selectedArticleIdRef.current = nextOriginId;
+
+    if (originChanged || nextOrigin === null || tracker.originId !== nextOriginId) {
+      tracker.selectOrigin(nextOriginId);
+    }
 
     Promise.resolve().then(() => {
       if (batchTypes.length > 0) {
@@ -87,20 +105,10 @@ export default function Md4SimilarityView() {
       if (items.length > 0) {
         setPreparedCases(previous => (previous.length > 0 ? previous : items.slice(0, 4)));
       }
-      setSelectedArticle(previous => {
-        if (items.length === 0) {
-          tracker.selectOrigin(null);
-          setSimilarityState({ status: "idle" });
-          return null;
-        }
-        if (previous && items.some(item => item.article_id === previous.article_id)) {
-          return previous;
-        }
-        const nextOrigin = items[0];
-        tracker.selectOrigin(nextOrigin.article_id);
+      setSelectedArticle(nextOrigin);
+      if (originChanged || nextOrigin === null) {
         setSimilarityState({ status: "idle" });
-        return nextOrigin;
-      });
+      }
     });
   }, [articlesQuery, submitted.nonce, tracker]);
 
@@ -111,6 +119,7 @@ export default function Md4SimilarityView() {
   }, [tracker]);
 
   const selectOriginArticle = useCallback((article: Article) => {
+    selectedArticleIdRef.current = article.article_id;
     tracker.selectOrigin(article.article_id);
     setSelectedArticle(article);
     setSimilarityState({ status: "idle" });
@@ -118,6 +127,7 @@ export default function Md4SimilarityView() {
 
   const runSimilarity = useCallback(async (article: Article) => {
     const { requestId, signal } = tracker.begin(article.article_id);
+    selectedArticleIdRef.current = article.article_id;
     setSelectedArticle(article);
     setSimilarityState({ status: "loading", articleId: article.article_id });
 
@@ -176,8 +186,25 @@ export default function Md4SimilarityView() {
     setSubmitted(prev => ({ q: "", productTypeName: "", offset: 0, nonce: prev.nonce + 1 }));
   }
 
-  const page = articlesQuery.status === "ready" ? articlesQuery.data.data : null;
-  const catalogMeta = articlesQuery.status === "ready" ? articlesQuery.data.metadata : null;
+  function navigatePage(nextOffset: number) {
+    tracker.selectOrigin(null);
+    setSimilarityState({ status: "idle" });
+    setSubmitted(prev => ({
+      ...prev,
+      offset: Math.max(0, nextOffset),
+      nonce: prev.nonce + 1,
+    }));
+  }
+
+  const currentCatalog =
+    articlesQuery.status === "ready" && articlesQuery.data.nonce === submitted.nonce
+      ? articlesQuery.data.response
+      : null;
+  const isCatalogLoading =
+    articlesQuery.status === "loading" ||
+    (articlesQuery.status === "ready" && articlesQuery.data.nonce !== submitted.nonce);
+  const page = currentCatalog ? currentCatalog.data : null;
+  const catalogMeta = currentCatalog ? currentCatalog.metadata : null;
   const hasPrev = (page?.offset ?? 0) > 0;
   const hasNext = page ? page.offset + page.items.length < page.total : false;
   const readyMatchesSelected =
@@ -282,7 +309,7 @@ export default function Md4SimilarityView() {
           <div className="grid gap-6 lg:grid-cols-12 lg:items-start">
             <div className="lg:col-span-5 grid gap-4">
               <Panel title="Resultados del catálogo">
-                {articlesQuery.status === "loading" && (
+                {isCatalogLoading && (
                   <div className="grid gap-3" aria-busy="true" aria-label="Buscando artículos">
                     <div className="h-24 rounded border border-border bg-elevated animate-pulse" />
                     <div className="h-24 rounded border border-border bg-elevated animate-pulse" />
@@ -346,13 +373,7 @@ export default function Md4SimilarityView() {
                         type="button"
                         variant="outline"
                         disabled={!hasPrev}
-                        onClick={() =>
-                          setSubmitted(prev => ({
-                            ...prev,
-                            offset: Math.max(0, prev.offset - PAGE_LIMIT),
-                            nonce: prev.nonce + 1,
-                          }))
-                        }
+                        onClick={() => navigatePage(page.offset - PAGE_LIMIT)}
                       >
                         Anterior
                       </Button>
@@ -360,13 +381,7 @@ export default function Md4SimilarityView() {
                         type="button"
                         variant="outline"
                         disabled={!hasNext}
-                        onClick={() =>
-                          setSubmitted(prev => ({
-                            ...prev,
-                            offset: prev.offset + PAGE_LIMIT,
-                            nonce: prev.nonce + 1,
-                          }))
-                        }
+                        onClick={() => navigatePage(page.offset + PAGE_LIMIT)}
                       >
                         Siguiente
                       </Button>
