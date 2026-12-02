@@ -9,7 +9,7 @@ const SYNTHETIC_META = {
   unit: "artículos",
   period_start: null,
   period_end: null,
-  partition: "validacion",
+  partition: "no_aplica",
   sample_size: 3,
   limitations: ["SYNTHETIC_CONTRACT_TEST_ONLY"],
   provisional: true,
@@ -17,6 +17,19 @@ const SYNTHETIC_META = {
 
 test.describe("MD4 Similitud semántica", () => {
   test("muestra estado no disponible honesto cuando backend responde 503", async ({ page }) => {
+    await page.route("**/api/v1/md4/articulos*", async route => {
+      await route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({
+          error: {
+            code: "module_unavailable",
+            message: "Artefactos privados MD4 no configurados",
+            fields: [],
+          },
+        }),
+      });
+    });
     await page.goto("/similitud");
     await expect(page.getByRole("heading", { level: 1, name: "Similitud textual de productos" })).toBeVisible();
     await expect(page.getByText("Artefactos MD4 no disponibles")).toBeVisible();
@@ -128,12 +141,42 @@ test.describe("MD4 Similitud semántica", () => {
       await expect(page.getByText("Vecino similar")).toBeVisible();
       await expect(page.getByText("Mismo tipo de producto: Shirt")).toBeVisible();
 
-      // Navegación por teclado entre pestañas Demostración -> Evaluación
       const demoTab = page.getByRole("tab", { name: "Demostración" });
       await demoTab.focus();
       await page.keyboard.press("ArrowRight");
       await expect(page.getByRole("tab", { name: "Evaluación" })).toHaveAttribute("aria-selected", "true");
       await expect(page.getByText("Comparación automática top-5: SBERT, LSA y TF-IDF")).toBeVisible();
+
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+      expect((await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()).violations).toEqual([]);
+    });
+  }
+
+  for (const size of [{ width: 1366, height: 768 }, { width: 1440, height: 900 }]) {
+    test(`recorrido real extremo a extremo sin interceptar API ${size.width}x${size.height}`, async ({ page, request }) => {
+      const healthRes = await request.get("http://127.0.0.1:8000/api/v1/health");
+      const health = await healthRes.json();
+      test.skip(!health?.modules?.md4?.available, "MD4 sin artefactos privados en este entorno");
+
+      await page.setViewportSize(size);
+      await page.goto("/similitud");
+      await expect(page.getByText(/de 105[.,\s]?542 artículos/)).toBeVisible({ timeout: 15000 });
+
+      await page.getByLabel("Nombre o article_id (10 dígitos)").fill("0503569028");
+      await page.getByRole("button", { name: "Buscar" }).click();
+      await expect(page.getByText("Mostrando 1–1 de 1 artículos")).toBeVisible({ timeout: 10000 });
+      await page.getByRole("button", { name: /0503569028/ }).click();
+
+      await page.getByRole("button", { name: "Consultar 5 similares" }).click();
+      await expect(page.getByText("ID 0573605002")).toBeVisible({ timeout: 15000 });
+      await expect(page.getByText("Vecino similar")).toHaveCount(5);
+
+      const demoTab = page.getByRole("tab", { name: "Demostración" });
+      await demoTab.focus();
+      await page.keyboard.press("ArrowRight");
+      await expect(page.getByText("Comparación automática top-5: SBERT, LSA y TF-IDF")).toBeVisible({ timeout: 10000 });
+      const summaryTable = page.getByRole("table", { name: /Métricas verificadas de recuperación top-5 por modelo/ });
+      await expect(summaryTable.getByText("TCTipo@5 (mismo tipo)")).toHaveCount(3);
 
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
       expect((await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()).violations).toEqual([]);
