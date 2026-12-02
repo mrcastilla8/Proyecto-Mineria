@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -317,6 +318,15 @@ def audit_md4_artifacts(
             raise MD4ArtifactCorruptedError("manifest.json sin artifact_version válido")
         artifact_version = raw_ver.strip()
 
+        raw_model = manifest_data.get("model")
+        if effective_invariants is not None:
+            if not isinstance(raw_model, str) or raw_model.strip() != effective_invariants.model_name:
+                raise MD4ArtifactCorruptedError(
+                    f"Modelo incompatible en manifest.json: esperado {effective_invariants.model_name}"
+                )
+        elif raw_model is not None and (not isinstance(raw_model, str) or not raw_model.strip()):
+            raise MD4ArtifactCorruptedError("Campo model inválido en manifest.json")
+
         manifest_files = manifest_data.get("files")
         if not isinstance(manifest_files, dict) or not manifest_files:
             raise MD4ArtifactCorruptedError("manifest.json sin diccionario 'files' de hashes")
@@ -407,6 +417,11 @@ def audit_md4_artifacts(
         effective_invariants,
         full_vector_scan=full_vector_scan,
     )
+
+    if effective_invariants is not None and not alignment_verified:
+        raise MD4ArtifactCorruptedError(
+            "El catálogo oficial debe incluir fila_texto_unico verificada fila a fila contra el mapping"
+        )
 
     if effective_invariants is None and expected_dim is not None and dim != expected_dim:
         raise MD4ArtifactCorruptedError(
@@ -585,19 +600,108 @@ def _iter_source_catalog(source_path: Path):
             yield row
 
 
-def _promote_staging_dir(staging_dir: Path, output_dir: Path) -> None:
+MANAGED_ARTIFACT_FILENAMES = (
+    CATALOG_FILENAMES[0],
+    CATALOG_FILENAMES[1],
+    EMBEDDINGS_FILENAME,
+    MAPPING_FILENAME,
+    EVAL_CSV_FILENAME,
+    EVAL_DICT_FILENAME,
+    EVAL_SUMMARY_CSV_FILENAME,
+    EVAL_COUNTS_CSV_FILENAME,
+    EVAL_STATUS_FILENAME,
+    MANIFEST_FILENAME,
+)
+
+
+def verify_catalog_against_parquet(catalog_path: Path, parquet_path: Path) -> str:
+    """Comprueba offline correspondencia entre catálogo preparado y articles_preparado.parquet si pyarrow existe."""
+    if importlib.util.find_spec("pyarrow") is None:
+        return "omitted_pyarrow_not_installed"
+
+    import pyarrow.parquet as pq  # type: ignore[import-not-found]
+
+    table = pq.read_table(parquet_path, columns=["article_id", "product_type_name"])
+    pq_ids = [_normalize_article_id(val) for val in table["article_id"].to_pylist()]
+    pq_types = [str(val or "").strip() for val in table["product_type_name"].to_pylist()]
+
+    cat_ids: list[str] = []
+    cat_types: list[str] = []
+    with _open_csv_text(catalog_path) as fh:
+        for row in csv.DictReader(fh):
+            cat_ids.append((row.get("article_id") or "").strip())
+            cat_types.append((row.get("product_type_name") or "").strip())
+
+    if len(cat_ids) != len(pq_ids):
+        raise MD4ArtifactCorruptedError(
+            f"Cantidad de artículos difiere entre catálogo ({len(cat_ids)}) y Parquet ({len(pq_ids)})"
+        )
+    if cat_ids != pq_ids or cat_types != pq_types:
+        raise MD4ArtifactCorruptedError(
+            "Desalineación de article_id o product_type_name entre catalogo_indice y articles_preparado.parquet"
+        )
+    return "verified_exact_pyarrow"
+
+
+def _promote_staging_dir(
+    staging_dir: Path,
+    output_dir: Path,
+    *,
+    _replace_fn: Callable[[Path, Path], Any] = os.replace,
+) -> None:
+    """Publica artefactos preparados con respaldo previo y rollback ante fallos en Windows/POSIX.
+
+    Límites explícitos de atomicidad:
+    - NTFS/Windows no provee transacciones multiarchivo nativas para renombrar varios archivos a la vez.
+    - Para evitar mezclar generaciones ante PermissionError, archivos abiertos o fallos de E/S,
+      se mueven primero los archivos previos a `.prepare_backup_<pid>`, se promueven los nuevos
+      dejando `manifest.json` al final y ante cualquier excepción se revierte al respaldo previo.
+    - Si ocurriera una pérdida abrupta de energía durante el rollback, reejecutar `prepare-private`.
+    """
     output_dir.mkdir(parents=True, exist_ok=True)
-    for item in staging_dir.iterdir():
-        if item.is_file():
-            os.replace(item, output_dir / item.name)
+    backup_dir = output_dir / f".prepare_backup_{os.getpid()}"
+    if backup_dir.exists():
+        shutil.rmtree(backup_dir)
+    backup_dir.mkdir(parents=True, exist_ok=True)
+
+    backed_up: list[Path] = []
+    promoted: list[Path] = []
+    try:
+        for fname in MANAGED_ARTIFACT_FILENAMES:
+            existing = output_dir / fname
+            if existing.is_file():
+                _replace_fn(existing, backup_dir / fname)
+                backed_up.append(existing)
+
+        files_to_promote = sorted(
+            [p for p in staging_dir.iterdir() if p.is_file()],
+            key=lambda p: (p.name == MANIFEST_FILENAME, p.name),
+        )
+        for item in files_to_promote:
+            target = output_dir / item.name
+            _replace_fn(item, target)
+            promoted.append(target)
+    except Exception:
+        for new_file in promoted:
+            if new_file.exists():
+                new_file.unlink(missing_ok=True)
+        for prev_file in reversed(backed_up):
+            backup_copy = backup_dir / prev_file.name
+            if backup_copy.is_file():
+                os.replace(backup_copy, prev_file)
+        shutil.rmtree(backup_dir, ignore_errors=True)
+        raise
+
+    shutil.rmtree(backup_dir, ignore_errors=True)
 
 
 def prepare_from_private_layout(
     md4_root: Path,
     *,
     invariants: MD4Invariants | None = PRODUCTION_INVARIANTS,
+    _replace_fn: Callable[[Path, Path], Any] = os.replace,
 ) -> MD4AuditResult:
-    """Prepara atómicamente los artefactos MD4 en <HM_ARTIFACT_ROOT>/md4 sin tocar originales."""
+    """Prepara de forma segura los artefactos MD4 en <HM_ARTIFACT_ROOT>/md4 sin tocar originales."""
     layout = discover_private_sources(md4_root)
     config_path = layout.models_dir / "configuracion.json"
     config_data: dict[str, Any] = {}
@@ -605,6 +709,8 @@ def prepare_from_private_layout(
         config_data = json.loads(config_path.read_text(encoding="utf-8"))
 
     if invariants is not None and config_data:
+        if config_data.get("modelo_SentenceBERT") != invariants.model_name:
+            raise MD4ArtifactCorruptedError("configuracion.json incompatible en modelo_SentenceBERT")
         if config_data.get("N_articulos") != invariants.article_count:
             raise MD4ArtifactCorruptedError("configuracion.json incompatible en N_articulos")
         if config_data.get("N_textos_unicos") != invariants.unique_text_count:
@@ -632,6 +738,12 @@ def prepare_from_private_layout(
                 raise MD4ArtifactMissingError(f"Archivo fuente requerido ausente: {req.name}")
             shutil.copy2(req, staging_dir / req.name)
 
+        parquet_status = "no_parquet_present"
+        if layout.articles_parquet is not None:
+            parquet_status = verify_catalog_against_parquet(
+                staging_dir / CATALOG_FILENAMES[0], layout.articles_parquet
+            )
+
         pre_audit = audit_md4_artifacts(
             staging_dir,
             invariants=invariants,
@@ -641,6 +753,7 @@ def prepare_from_private_layout(
         version = str(
             layout.source_manifests.get("modelos_generado_utc") or "md4-semana12-v1"
         )[:32]
+        source_manifests = {**layout.source_manifests, "parquet_crosscheck": parquet_status}
         manifest_payload = {
             "module": "md4",
             "model": invariants.model_name if invariants else DEFAULT_SBERT_MODEL,
@@ -654,7 +767,7 @@ def prepare_from_private_layout(
             "description_coverage": pre_audit.description_coverage,
             "alignment_verified": pre_audit.alignment_verified,
             "has_verified_photos": False,
-            "source_manifests": layout.source_manifests,
+            "source_manifests": source_manifests,
             "source_sha256": layout.source_sha256,
             "files": pre_audit.sha256,
         }
@@ -668,7 +781,7 @@ def prepare_from_private_layout(
             require_manifest=True,
             full_vector_scan=True,
         )
-        _promote_staging_dir(staging_dir, md4_root)
+        _promote_staging_dir(staging_dir, md4_root, _replace_fn=_replace_fn)
         return final_audit
     finally:
         if staging_dir.exists():
@@ -686,6 +799,7 @@ def prepare_md4_artifacts(
     artifact_version: str = "1.0.0",
     invariants: MD4Invariants | None = PRODUCTION_INVARIANTS,
     expected_dim: int | None = None,
+    _replace_fn: Callable[[Path, Path], Any] = os.replace,
 ) -> MD4AuditResult:
     """Prepara atómicamente artefactos MD4 en output_dir desde archivos explícitos (preserva previos si falla)."""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -781,7 +895,7 @@ def prepare_md4_artifacts(
             require_manifest=True,
             full_vector_scan=True,
         )
-        _promote_staging_dir(staging_dir, output_dir)
+        _promote_staging_dir(staging_dir, output_dir, _replace_fn=_replace_fn)
         return final_audit
     finally:
         if staging_dir.exists():
@@ -911,6 +1025,7 @@ __all__ = [
     "save_npy_f32",
     "save_npy_i32",
     "sha256_file",
+    "verify_catalog_against_parquet",
 ]
 
 
