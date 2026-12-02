@@ -55,7 +55,7 @@ $env:HM_ARTIFACT_ROOT = (Resolve-Path "../Proyecto-Mineria-artefactos").Path
   - `md4_comparacion_topk_modelos.csv` (SHA-256 `5a5573f8275fcd5b3798a1250e57e145296f7ee0f3d64e2464b82652f8675462`).
   - `md4_diccionario_metricas.json` (SHA-256 `653b0557ae5e1e1d49cf98418c328233cd974a67cca7dffde26dbba7fdfafcfe`).
   - `md4_estado_semana12.json` (SHA-256 `eeb9e9fc973a20f6195180487c26960e30e80897a63605f928cc636577beedb9`).
-- **Artefactos preparados en `<HM_ARTIFACT_ROOT>/md4/`:** generados mediante promoción atómica junto con `manifest.json` (que diferencia `source_sha256` originales y `files` preparados).
+- **Artefactos preparados en `<HM_ARTIFACT_ROOT>/md4/`:** generados mediante publicación segura con respaldo previo y rollback junto con `manifest.json` (que diferencia `source_sha256` originales y `files` preparados).
 
 ---
 
@@ -64,7 +64,7 @@ $env:HM_ARTIFACT_ROOT = (Resolve-Path "../Proyecto-Mineria-artefactos").Path
 Desde la raíz del repositorio:
 
 ```powershell
-# Preparación atómica desde dataset/modelos/evidencias (sin modificar originales)
+# Preparación segura con respaldo y rollback desde dataset/modelos/evidencias (sin modificar originales)
 $env:PYTHONPATH = "backend"
 .\.venv\Scripts\python.exe -m app.modules.md4.artifacts prepare-private --dir "$env:HM_ARTIFACT_ROOT\md4"
 
@@ -84,7 +84,7 @@ Resultados observados en la auditoría real:
 
 1. **MD4-OBS-01 (Alineación catálogo/mapping):** `MD4Catalog.load` vincula `fila_texto_unico` (y verifica igualdad 1-a-1 contra `articulo_a_texto_unico.npy`) antes de ordenar lexicográficamente por `article_id`.
 2. **MD4-OBS-02 (Invariantes estrictas en producción):** `provider.py` aplica `PRODUCTION_INVARIANTS` (`105,542`, `43,779`, `384`) y `require_manifest=True`; las fixtures sintéticas usan `configure_for_test(invariants=None)` solo dentro de tests.
-3. **MD4-OBS-03 (Manifest e identidad):** `audit_md4_artifacts` rechaza manifest faltante, incompleto o con hash divergente; `prepare_from_private_layout` verifica `manifest_exportacion.json` y `entrada_y_entorno.json` originales y realiza promoción atómica desde directorio temporal.
+3. **MD4-OBS-03 (Manifest e identidad):** `audit_md4_artifacts` rechaza manifest faltante, incompleto o con hash divergente; `prepare_from_private_layout` verifica `manifest_exportacion.json` y `entrada_y_entorno.json` originales y realiza publicación segura desde directorio staging con respaldo previo y rollback.
 4. **MD4-OBS-04 (Criterio exacto de desempate):** el motor ordena por `(-coseno_exacto, article_id_asc)` sin redondear en la clave de ordenamiento, excluyendo `origin_text_idx` y conservando el redondeo solo en visualización (`number(v, 4)`). `COSINE_TOLERANCE = 1e-5` se reserva exclusivamente a la verificación de paridad `float32`.
 5. **MD4-OBS-05 (Organización privada real):** `discover_private_sources` resuelve `dataset/`, `modelos/MD4/HM_MD4_Modelos_PRIVADO/` y `modelos/MD4/HM_MD4_Evidencias/` (con extracción ZIP segura si es necesario) sin obligar a renombrar archivos manualmente.
 6. **MD4-OBS-06 (Rigor de metadatos de evaluación):** `evaluation.py` consume directamente `md4_aporte_vs_jerarquia.csv`, `md4_aporte_vs_jerarquia_conteos.csv`, `md4_diccionario_metricas.json` y `md4_estado_semana12.json`; asigna `partition="no_aplica"` en lugar de asumir `"validacion"` y marca `provisional=True` únicamente en métricas declaradas `PROPUESTAS_PENDIENTES_RATIFICACION`.
@@ -95,23 +95,25 @@ Resultados observados en la auditoría real:
 
 - **Límites en Windows/NTFS:** el sistema de archivos no ofrece transacciones multiarchivo nativas. `_promote_staging_dir` mitiga generaciones mezcladas respaldando previamente los archivos existentes en `.prepare_backup_<pid>`, promoviendo los nuevos con `manifest.json` estrictamente al final y ejecutando rollback completo ante `PermissionError` o archivos bloqueados. Este comportamiento quedó validado en pruebas unitarias tanto cuando el fallo ocurre **después de promover parcialmente un archivo v2 al destino** (`test_promotion_rollback_restores_previous_version_on_injected_error`, verificando hashes SHA-256 de los 6 archivos restaurados de v1) como cuando ocurre **durante la fase de respaldo** (`test_promotion_rollback_restores_previous_version_on_backup_error`). Ante un corte abrupto de energía durante el rollback, debe reejecutarse `prepare-private` antes de iniciar el backend.
 - **Recuperación sin cambiar `HM_ARTIFACT_ROOT`:** si el módulo arrancó en estado `unavailable` (`503`) por artefactos ausentes o corruptos y luego se corrigen en la misma ruta `HM_ARTIFACT_ROOT`, `MD4Provider` detecta automáticamente la creación o actualización de `manifest.json` (`st_mtime_ns`) y recarga el estado en la siguiente consulta (aunque en producción se recomienda reiniciar el proceso tras regenerar artefactos).
-- **Contraste offline contra `articles_preparado.parquet` (`AUD-19`):**
-  - **Columnas directas comparables:** `article_id` (normalizado a 10 dígitos), `product_code`, `prod_name`, `product_type_name` y `product_group_name`.
-  - **Columnas derivadas/normalizadas del catálogo compacto:** `descripcion_normalizada` y `fila_texto_unico`.
-  - **Correspondencia verificada:** alineación fila a fila intacta (`105,542` artículos ↔ `43,779` textos únicos ↔ `384`D) y SHA-256 verificado de `articles_preparado.parquet` (`6eca8d3ca9e1cb617e6938ba87880ed9d4752ca4b19989d4d334f4ca826997aa`) frente a `entrada_y_entorno.json`.
-  - **Estado en `manifest.json`:** el bloque `parquet_crosscheck` registra explícitamente `status="omitted_pyarrow_not_installed"` y `executed=false` porque `pyarrow` no forma parte de `backend/requirements.lock.txt` ni está instalado en el entorno local. No se declara ejecutado el contraste tabular mientras no exista `pyarrow`.
+- **Contraste offline contra `articles_preparado.parquet` (`AUD-19` — RESUELTO):**
+  - **Ejecución certificada con `pyarrow 26.0.1`** en entorno virtual temporal aislado (sin alterar `.venv` ni `backend/requirements.lock.txt`) sobre `articles_preparado.parquet` (`105,542` filas, `26` columnas) frente a `catalogo_indice.csv.gz` (`105,542` filas, `7` columnas) y reescritura de `manifest.json` vía `prepare-private`.
+  - **Columnas directas comparadas (`0` discrepancias en `105,542` filas):** `article_id` (normalizado a 10 dígitos), `product_code`, `prod_name`, `product_type_name` y `product_group_name`. Resultado en `manifest.json`: `parquet_crosscheck.status = "verified_exact_pyarrow"`, `executed = true`, `rows_checked = 105542`.
+  - **Columnas derivadas/normalizadas del catálogo compacto:** `descripcion_normalizada` (coincide **105,542 / 105,542** sin discrepancias con `detail_desc_clean` en el Parquet; difiere en 460 filas respecto a `detail_desc` crudo por limpieza/imputación previa del notebook) y `fila_texto_unico` (**0** discrepancias frente a `articulo_a_texto_unico.npy`). El catálogo compacto omite por diseño columnas no usadas en MD4 presentes en el Parquet (`colour_group_name`, códigos de departamento/sección/índice, `detail_desc_raw`, `corpus_texto_nlp`, flags booleanos).
+  - **Integridad de fuente:** SHA-256 verificado de `articles_preparado.parquet` (`6eca8d3ca9e1cb617e6938ba87880ed9d4752ca4b19989d4d334f4ca826997aa`) contra `entrada_y_entorno.json`. Cuando `pyarrow` no está instalado en el entorno, `verify_catalog_against_parquet` registra explícitamente `executed = false` (`status = "omitted_pyarrow_not_installed"`).
 - **Coordinación pendiente con Castilla (`AUD-18` / núcleo compartido):**
-  - En `backend/app/core/routes.py`, el helper `async def invoke(...)` llama de forma síncrona a `provider.status()` antes de `await provider.invoke(...)`. La prueba HTTP `test_http_cold_start_blocks_event_loop_via_sync_routes_status_while_warm_does_not` demuestra que, durante la **primera carga en frío** sin preinicialización, esa llamada síncrona ejecuta `_ensure_loaded()` en el hilo del *event loop* y bloquea solicitudes ligeras paralelas; en **estado caliente** (tras inicializar el proveedor), `POST /api/v1/md4/similares` delega en `ThreadPoolExecutor` y `GET /api/v1/md4/evaluacion` progresa sin bloqueo. Propuesta mínima a Castilla: ejecutar `await run_in_threadpool(provider.status)` (o `await asyncio.to_thread(provider.status)`) en `routes.py` o preinicializar los proveedores durante el arranque.
-  - En `scripts/check-privacy.py`, ampliar la comprobación para alertar sobre rutas absolutas del equipo local o esquemas `file:` en documentación Markdown.
+  - En `backend/app/core/routes.py` (línea 36, `async def invoke`), el router central invoca de forma síncrona `provider.status()` antes de `await provider.invoke(...)` sin modificar `routes.py` en este PR.
+  - **Reproducción documentada:** `pytest backend/tests/test_md4.py -k test_http_cold_start` (`test_http_cold_start_blocks_event_loop_via_sync_routes_status_while_warm_does_not` sobre `app.main.app` con `httpx.ASGITransport`). En **arranque en frío** (`provider._state is None`), una solicitud ligera paralela (`GET /api/v1/manifest`) queda bloqueada durante la carga inicial (`cold_probe_elapsed >= 0.20s` ante demora simulada de `0.25s`); en **estado caliente** (tras inicializar el proveedor), `POST /api/v1/md4/similares` delega en `ThreadPoolExecutor` y `GET /api/v1/md4/evaluacion` responde antes (`order == ["fast", "slow"]`).
+  - **Propuesta técnica mínima para Castilla:** en `backend/app/core/routes.py`, ejecutar `await run_in_threadpool(provider.status)` (o `await asyncio.to_thread(provider.status)`) dentro de `invoke()`, o preinicializar los proveedores durante el evento *lifespan* de arranque.
+  - En `scripts/check-privacy.py`, considerar ampliar la comprobación para alertar sobre rutas absolutas del equipo local o esquemas `file:` en documentación Markdown.
 
 ### Trazabilidad de auditorías (`AUD-09` a `AUD-19`)
 
 - **Numeración histórica (1.ª auditoría):** `MD4-AUD-09` (carrera en similitud — **RESUELTO**), `MD4-AUD-10` (rollback de publicación — **RESUELTO**), `MD4-AUD-11` (identidad científica y `alignment_verified=True` — **RESUELTO**), `MD4-AUD-12` (concurrencia en *event loop* — **PARCIAL**, completado en `AUD-18`), `MD4-AUD-13` (privacidad y rutas locales en documentación en la numeración original — **RESUELTO**), `MD4-AUD-14` (consistencia estricta de denominadores y conteos en la numeración original — **RESUELTO**), `MD4-AUD-15` (agrupación de gráficos y limpieza de selección — **RESUELTO**).
-- **Reauditoría 2:**
+- **Reauditoría 2 y 3 (`AUD-16` a `AUD-19`):**
   - `AUD-16` (**RESUELTO**): sincronización por `nonce` entre `useQuery(loadArticles)`, `handledNonceRef` y `selectedArticle` en [view.tsx](../frontend/src/features/md4/view.tsx), verificada con ensayos E2E de búsqueda rápida, página vacía y paginación concurrente en [md4.spec.ts](../frontend/e2e/md4.spec.ts).
   - `AUD-17` (**RESUELTO**): pruebas de rollback real tras promoción parcial al destino y ante fallo en respaldo verificando los 6 hashes SHA-256 de la versión anterior en [test_md4.py](../backend/tests/test_md4.py).
-  - `AUD-18` (**PARCIAL**): reproducción HTTP del bloqueo en frío por `routes.py` vs progreso concurrente en estado caliente; pendiente únicamente la actualización en el núcleo compartido (`backend/app/core/routes.py`) a cargo de Castilla.
-  - `AUD-19` (**PARCIAL**): columnas directas vs derivadas y estado omitido (`executed=false`, `status="omitted_pyarrow_not_installed"`) explicitados en `manifest.json` y probados en [test_md4.py](../backend/tests/test_md4.py); pendiente únicamente ejecutar el contraste tabular completo cuando se cuente con `pyarrow` en un entorno de certificación.
+  - `AUD-18` (**PARCIAL**): reproducción HTTP del bloqueo en frío por `routes.py` vs progreso concurrente en estado caliente; pendiente únicamente la actualización coordinada en el núcleo compartido (`backend/app/core/routes.py`) a cargo de Castilla.
+  - `AUD-19` (**RESUELTO**): contraste offline ejecutado con `pyarrow 26.0.1` en entorno aislado de certificación sobre los `105,542` artículos de `articles_preparado.parquet` con **0** discrepancias en las 5 columnas directas (`verified_exact_pyarrow`, `executed=true` en `manifest.json`) y verificación exacta de `descripcion_normalizada` vs `detail_desc_clean`.
 
 ---
 
@@ -142,7 +144,7 @@ Mediciones locales sobre el entorno compartido actual (`.venv` con dependencias 
 
 | Métrica | Valor observado | Alcance |
 |---|---:|---|
-| Preparación atómica (`prepare-private`) | **5,955.02 ms** | Auditoría completa + manifest + promoción atómica |
+| Preparación segura (`prepare-private`) | **5,955.02 ms** | Auditoría completa + manifest + respaldo y rollback |
 | Arranque de servicios (`uvicorn` + `next start`) | **6,131.32 ms** | Incluye carga inicial vía `health` |
 | Primera carga en frío de MD4 (`provider.status()`) | **3,731.49 ms** | 105,542 artículos + 43,779×384 vectores + evaluación |
 | `GET /api/v1/md4/articulos` (20 muestras) | **p50: 40.60 ms · p95: 50.80 ms** | Búsqueda en catálogo real (105,542 filas) |

@@ -1,4 +1,4 @@
-"""Auditoría estricta, verificación de manifests y preparación atómica de artefactos MD4."""
+"""Auditoría estricta, verificación de manifests y publicación segura con rollback de artefactos MD4."""
 
 from __future__ import annotations
 
@@ -852,7 +852,7 @@ def prepare_md4_artifacts(
     expected_dim: int | None = None,
     _replace_fn: Callable[[Path, Path], Any] = os.replace,
 ) -> MD4AuditResult:
-    """Prepara atómicamente artefactos MD4 en output_dir desde archivos explícitos (preserva previos si falla)."""
+    """Prepara artefactos MD4 en output_dir con respaldo previo y rollback ante fallos."""
     output_dir.mkdir(parents=True, exist_ok=True)
     staging_dir = output_dir / f".prepare_tmp_{os.getpid()}"
     if staging_dir.exists():
@@ -985,7 +985,7 @@ def _build_cli() -> argparse.ArgumentParser:
 
     prep_priv = sub.add_parser(
         "prepare-private",
-        help="Audita y prepara atómicamente los artefactos desde dataset/modelos/evidencias en HM_ARTIFACT_ROOT/md4",
+        help="Audita y publica con respaldo y rollback los artefactos desde dataset/modelos/evidencias en HM_ARTIFACT_ROOT/md4",
     )
     prep_priv.add_argument("--dir", required=True, type=Path, help="Carpeta <HM_ARTIFACT_ROOT>/md4")
 
