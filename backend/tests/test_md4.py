@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import gzip
 import json
 import math
+import os
+import time
 from pathlib import Path
 
 import pytest
@@ -16,6 +19,7 @@ from app.main import app
 from app.modules.md4.artifacts import (
     CATALOG_FILENAMES,
     EMBEDDINGS_FILENAME,
+    EVAL_COUNTS_CSV_FILENAME,
     EVAL_CSV_FILENAME,
     EVAL_DICT_FILENAME,
     EVAL_STATUS_FILENAME,
@@ -25,6 +29,7 @@ from app.modules.md4.artifacts import (
     PRODUCTION_INVARIANTS,
     MD4ArtifactCorruptedError,
     MD4ArtifactMissingError,
+    MD4Invariants,
     audit_md4_artifacts,
     prepare_md4_artifacts,
     sha256_file,
@@ -197,8 +202,16 @@ def _write_synthetic_md4_bundle(
             "TCMG_at_k_PROPUESTA,TDIG_at_k_PROPUESTA,TCTipo_at_k_PROPUESTA,"
             "TDIT_at_k_PROPUESTA,tasa_mismo_departamento,tasa_intertipo,estado_definiciones\n"
             "SBERT,completo,5,150,150,0,1.0,1.0,0.86,0.14,0.66,0.34,0.43,0.34,PROPUESTAS_PENDIENTES_RATIFICACION\n"
-            "LSA,completo,5,150,150,0,1.0,1.0,0.813333,0.186667,0.54,0.46,0.38,0.46,PROPUESTAS_PENDIENTES_RATIFICACION\n"
-            "TFIDF,completo,5,150,150,0,1.0,1.0,0.786667,0.213333,0.50,0.50,0.353333,0.50,PROPUESTAS_PENDIENTES_RATIFICACION\n",
+            "LSA,completo,5,150,150,0,1.0,1.0,0.8133333333333334,0.18666666666666668,0.54,0.46,0.38,0.46,PROPUESTAS_PENDIENTES_RATIFICACION\n"
+            "TFIDF,completo,5,150,150,0,1.0,1.0,0.7866666666666666,0.21333333333333335,0.50,0.50,0.35333333333333333,0.50,PROPUESTAS_PENDIENTES_RATIFICACION\n",
+            encoding="utf-8",
+        )
+        counts_csv = md4_dir / EVAL_COUNTS_CSV_FILENAME
+        counts_csv.write_text(
+            "modelo,regimen,k,vecinos,macrogrupo_igual,departamento_igual,tipo_igual,denominador,vacantes\n"
+            "SBERT,completo,5,150,129,65,99,150,0\n"
+            "LSA,completo,5,150,122,57,81,150,0\n"
+            "TFIDF,completo,5,150,118,53,75,150,0\n",
             encoding="utf-8",
         )
         status_json = md4_dir / EVAL_STATUS_FILENAME
@@ -212,13 +225,14 @@ def _write_synthetic_md4_bundle(
             ),
             encoding="utf-8",
         )
-        tracked.extend([summary_csv, status_json])
+        tracked.extend([summary_csv, counts_csv, status_json])
 
     if with_manifest:
         files_hashes = {p.name: sha256_file(p) for p in tracked}
         (md4_dir / MANIFEST_FILENAME).write_text(
             json.dumps(
                 {
+                    "model": PRODUCTION_INVARIANTS.model_name,
                     "artifact_version": "test-1.0.0",
                     "article_count": len(articles),
                     "unique_text_count": len(embeddings),
@@ -637,7 +651,6 @@ def test_similarity_does_not_pad_when_fewer_than_five_neighbors(monkeypatch, tmp
         provider.reset()
         routes.providers.clear()
 
-
 def test_evaluation_real_summary_schema_and_unavailable_state(monkeypatch, tmp_path):
     _write_synthetic_md4_bundle(tmp_path, with_summary_eval=True)
     monkeypatch.setenv("HM_ARTIFACT_ROOT", str(tmp_path))
@@ -669,3 +682,211 @@ def test_evaluation_real_summary_schema_and_unavailable_state(monkeypatch, tmp_p
     finally:
         provider.reset()
         routes.providers.clear()
+
+
+def test_promotion_rollback_restores_previous_version_on_injected_error(tmp_path):
+    """Regresión MD4-AUD-10: fallo en medio de la publicación revierte a la generación previa."""
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    src_csv = raw_dir / "articles.csv"
+    with src_csv.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(
+            fh,
+            fieldnames=["article_id", "prod_name", "product_type_name", "colour_group_name", "detail_desc", "fila_texto_unico"],
+        )
+        writer.writeheader()
+        writer.writerow(
+            {
+                "article_id": "0108775015",
+                "prod_name": "Strap top",
+                "product_type_name": "Vest top",
+                "colour_group_name": "Black",
+                "detail_desc": "Jersey top",
+                "fila_texto_unico": "0",
+            }
+        )
+        writer.writerow(
+            {
+                "article_id": "0108775044",
+                "prod_name": "Strap top B",
+                "product_type_name": "Vest top",
+                "colour_group_name": "White",
+                "detail_desc": "Ribbed strap top",
+                "fila_texto_unico": "1",
+            }
+        )
+    emb_src = raw_dir / "emb.npy"
+    map_src = raw_dir / "map.npy"
+    save_npy_f32(emb_src, [[1.0, 0.0], [0.8, 0.6]])
+    save_npy_i32(map_src, [0, 1])
+    eval_csv = raw_dir / "eval.csv"
+    eval_csv.write_text("model,metric,value\nSBERT,cobertura_top5,1.0\n", encoding="utf-8")
+    eval_dict = raw_dir / "eval.json"
+    eval_dict.write_text(
+        json.dumps({"partition": "no_aplica", "sample_size": 2, "metrics": {"cobertura_top5": {"unit": "proporción"}}}),
+        encoding="utf-8",
+    )
+
+    out_dir = tmp_path / "published" / "md4"
+    prepare_md4_artifacts(
+        catalog_source=src_csv,
+        embeddings_source=emb_src,
+        mapping_source=map_src,
+        eval_csv_source=eval_csv,
+        eval_dict_source=eval_dict,
+        output_dir=out_dir,
+        artifact_version="v1-estable",
+        invariants=None,
+        expected_dim=2,
+    )
+    v1_hash = sha256_file(out_dir / CATALOG_FILENAMES[0])
+
+    # Inyecta PermissionError cuando comienza la promoción de la nueva generación v2.
+    calls = 0
+
+    def failing_replace(src: Path, dst: Path):
+        nonlocal calls
+        calls += 1
+        # Las primeras llamadas mueven v1 a respaldo; fallar en la 2.ª promoción hacia out_dir.
+        if dst.parent == out_dir and calls >= 7:
+            raise PermissionError("Archivo bloqueado simulado en Windows")
+        return os.replace(src, dst)
+
+    with pytest.raises(PermissionError):
+        prepare_md4_artifacts(
+            catalog_source=src_csv,
+            embeddings_source=emb_src,
+            mapping_source=map_src,
+            eval_csv_source=eval_csv,
+            eval_dict_source=eval_dict,
+            output_dir=out_dir,
+            artifact_version="v2-fallida",
+            invariants=None,
+            expected_dim=2,
+            _replace_fn=failing_replace,
+        )
+
+    restored = audit_md4_artifacts(out_dir, invariants=None, require_manifest=True)
+    assert restored.artifact_version == "v1-estable"
+    assert restored.sha256[CATALOG_FILENAMES[0]] == v1_hash
+
+
+def test_strict_scientific_identity_rejects_incompatible_model_and_unverified_alignment(tmp_path):
+    """Regresión MD4-AUD-11: exige modelo exacto y alignment_verified=True con invariantes activas."""
+    inv = MD4Invariants(
+        article_count=9,
+        unique_text_count=7,
+        embedding_dim=4,
+        model_name="sentence-transformers/all-MiniLM-L6-v2",
+    )
+    md4_dir = _write_synthetic_md4_bundle(tmp_path / "ok")
+    manifest = json.loads((md4_dir / MANIFEST_FILENAME).read_text(encoding="utf-8"))
+    manifest["model"] = "modelo-distinto"
+    (md4_dir / MANIFEST_FILENAME).write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(MD4ArtifactCorruptedError, match="Modelo incompatible"):
+        audit_md4_artifacts(md4_dir, invariants=inv, require_manifest=True)
+
+    # Sin columna fila_texto_unico, alignment_verified es False y debe rechazarse con invariantes activas.
+    no_tid_articles = [
+        {
+            "article_id": f"000000000{i + 1}",
+            "name": f"Prenda {i}",
+            "product_type_name": "Shirt",
+            "color": "Black",
+            "description": f"Desc {i}",
+        }
+        for i in range(9)
+    ]
+    dir_no_tid = _write_synthetic_md4_bundle(tmp_path / "no_tid", articles=no_tid_articles)
+    m2 = json.loads((dir_no_tid / MANIFEST_FILENAME).read_text(encoding="utf-8"))
+    m2["model"] = inv.model_name
+    (dir_no_tid / MANIFEST_FILENAME).write_text(json.dumps(m2), encoding="utf-8")
+    with pytest.raises(MD4ArtifactCorruptedError, match="fila_texto_unico"):
+        audit_md4_artifacts(dir_no_tid, invariants=inv, require_manifest=True)
+
+
+def test_evaluation_rejects_duplicate_missing_inconsistent_d_and_count_mismatch(monkeypatch, tmp_path):
+    """Regresión MD4-AUD-13: rechaza duplicados, modelos faltantes, D inconsistente y conteos rotos."""
+    cases = ["duplicate_model", "missing_model", "inconsistent_d", "count_mismatch"]
+    for case in cases:
+        case_root = tmp_path / case
+        md4_dir = _write_synthetic_md4_bundle(case_root, with_summary_eval=True)
+        summary_path = md4_dir / EVAL_SUMMARY_CSV_FILENAME
+        counts_path = md4_dir / EVAL_COUNTS_CSV_FILENAME
+        if case == "duplicate_model":
+            summary_path.write_text(
+                summary_path.read_text(encoding="utf-8")
+                + "SBERT,completo,5,150,150,0,1.0,1.0,0.86,0.14,0.66,0.34,0.43,0.34,PROPUESTAS\n",
+                encoding="utf-8",
+            )
+        elif case == "missing_model":
+            lines = summary_path.read_text(encoding="utf-8").splitlines()
+            summary_path.write_text("\n".join(line for line in lines if not line.startswith("TFIDF,")) + "\n", encoding="utf-8")
+        elif case == "inconsistent_d":
+            text = summary_path.read_text(encoding="utf-8").replace("LSA,completo,5,150,", "LSA,completo,5,140,")
+            summary_path.write_text(text, encoding="utf-8")
+        elif case == "count_mismatch":
+            counts_path.write_text(
+                counts_path.read_text(encoding="utf-8").replace("99,150,0", "98,150,0"),
+                encoding="utf-8",
+            )
+
+        manifest = json.loads((md4_dir / MANIFEST_FILENAME).read_text(encoding="utf-8"))
+        manifest["files"][EVAL_SUMMARY_CSV_FILENAME] = sha256_file(summary_path)
+        manifest["files"][EVAL_COUNTS_CSV_FILENAME] = sha256_file(counts_path)
+        (md4_dir / MANIFEST_FILENAME).write_text(json.dumps(manifest), encoding="utf-8")
+
+        monkeypatch.setenv("HM_ARTIFACT_ROOT", str(case_root))
+        provider.configure_for_test(invariants=None, require_manifest=True)
+        try:
+            assert provider.status().available is False
+            assert "corruptos" in (provider.status().reason or "").lower()
+        finally:
+            provider.reset()
+
+
+def test_async_invoke_does_not_block_event_loop(monkeypatch, md4_env):
+    """Regresión MD4-AUD-12: una petición ligera progresa mientras otra similitud corre en executor."""
+    state = provider._ensure_loaded()
+    assert state is not None
+    original_find = state.engine.find_similar
+
+    def slow_find(article_id: str, *, top_k: int = 5):
+        time.sleep(0.25)
+        return original_find(article_id, top_k=top_k)
+
+    monkeypatch.setattr(state.engine, "find_similar", slow_find)
+
+    async def scenario():
+        order: list[str] = []
+
+        async def run_slow():
+            res = await provider.invoke("similares", {"article_id": "0000000001", "top_k": 5})
+            order.append("slow")
+            return res
+
+        async def run_fast():
+            await asyncio.sleep(0.03)
+            ev = await provider.invoke("evaluacion", {})
+            order.append("fast")
+            return ev
+
+        res_slow, res_fast = await asyncio.gather(run_slow(), run_fast())
+        return order, res_slow, res_fast
+
+    order, res_slow, _res_fast = asyncio.run(scenario())
+    assert order == ["fast", "slow"]
+    assert res_slow.data.origin == "0000000001"
+
+
+def test_provider_recovers_after_fixing_artifacts_without_changing_env(monkeypatch, tmp_path):
+    """P2: tras corregir artefactos ausentes manteniendo HM_ARTIFACT_ROOT, el proveedor se recupera."""
+    monkeypatch.setenv("HM_ARTIFACT_ROOT", str(tmp_path))
+    provider.configure_for_test(invariants=None, require_manifest=True)
+    try:
+        assert provider.status().available is False
+        _write_synthetic_md4_bundle(tmp_path)
+        assert provider.status().available is True
+    finally:
+        provider.reset()

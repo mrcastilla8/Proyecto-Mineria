@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../src/lib/api";
 import type { components } from "../src/lib/api-schema";
 import {
+  SimilarityRequestTracker,
   cosineBarPercent,
   explainSimilarity,
   extractProductTypes,
@@ -62,20 +63,65 @@ describe("Helpers MD4", () => {
     expect(reasons.some(r => r.includes("lino"))).toBe(true);
   });
 
-  it("agrupa métricas de evaluación por unidad y partición", () => {
+  it("agrupa métricas de evaluación separando provisionalidad y procedencia", () => {
     const evaluation: components["schemas"]["Evaluation"] = {
       metrics: [
-        { name: "SBERT · proporcion_mismo_tipo_5", value: 0.66, metadata: { ...syntheticMetadata, model: "SBERT" } },
-        { name: "LSA · proporcion_mismo_tipo_5", value: 0.54, metadata: { ...syntheticMetadata, model: "LSA" } },
-        { name: "TF-IDF · proporcion_mismo_tipo_5", value: 0.5, metadata: { ...syntheticMetadata, model: "TF-IDF" } },
+        { name: "SBERT · TCC@5", value: 1.0, metadata: { ...syntheticMetadata, model: "SBERT", unit: "proporción @5", provisional: false } },
+        { name: "SBERT · TCTipo@5", value: 0.66, metadata: { ...syntheticMetadata, model: "SBERT", unit: "proporción @5", provisional: true } },
+        { name: "LSA · TCTipo@5", value: 0.54, metadata: { ...syntheticMetadata, model: "LSA", unit: "proporción @5", provisional: true } },
+        { name: "TF-IDF · TCTipo@5", value: 0.5, metadata: { ...syntheticMetadata, model: "TF-IDF", unit: "proporción @5", provisional: true } },
       ],
       notes: ["Solo prueba"],
       series: [],
     };
     const groups = groupEvaluationMetrics(evaluation, syntheticMetadata);
-    expect(groups).toHaveLength(1);
-    expect(groups[0].labels).toEqual(["SBERT", "LSA", "TF-IDF"]);
-    expect(groups[0].series[0].values).toEqual([0.66, 0.54, 0.5]);
+    expect(groups).toHaveLength(2);
+    expect(groups[0].metadata.provisional).toBe(false);
+    expect(groups[1].metadata.provisional).toBe(true);
+    expect(groups[1].metadata.model).toBe("SBERT vs LSA vs TF-IDF");
+    expect(groups[1].labels).toEqual(["SBERT", "LSA", "TF-IDF"]);
+  });
+});
+
+describe("Control de carreras SimilarityRequestTracker", () => {
+  it("cancela la consulta de A al seleccionar B antes de recibir respuesta", () => {
+    const tracker = new SimilarityRequestTracker();
+    const reqA = tracker.begin("0000000001");
+    expect(reqA.signal.aborted).toBe(false);
+
+    tracker.selectOrigin("0000000002");
+    expect(reqA.signal.aborted).toBe(true);
+    expect(tracker.originId).toBe("0000000002");
+    expect(tracker.isCurrent(reqA.requestId, "0000000001")).toBe(false);
+  });
+
+  it("ignora respuesta tardía de A cuando B ya respondió primero", () => {
+    const tracker = new SimilarityRequestTracker();
+    const reqA = tracker.begin("0000000001");
+    const reqB = tracker.begin("0000000002");
+
+    expect(reqA.signal.aborted).toBe(true);
+    expect(tracker.isCurrent(reqB.requestId, "0000000002")).toBe(true);
+    expect(tracker.isCurrent(reqA.requestId, "0000000001")).toBe(false);
+    expect(tracker.isCurrent(reqB.requestId, "0000000001")).toBe(false);
+  });
+
+  it("encadena dos consultas rápidamente conservando solo la más reciente", () => {
+    const tracker = new SimilarityRequestTracker();
+    const first = tracker.begin("0000000001");
+    const second = tracker.begin("0000000003");
+    expect(first.signal.aborted).toBe(true);
+    expect(second.signal.aborted).toBe(false);
+    expect(tracker.isCurrent(second.requestId, "0000000003")).toBe(true);
+  });
+
+  it("cancela cualquier solicitud pendiente al desmontar el componente", () => {
+    const tracker = new SimilarityRequestTracker();
+    const pending = tracker.begin("0000000001");
+    tracker.dispose();
+    expect(pending.signal.aborted).toBe(true);
+    expect(tracker.originId).toBeNull();
+    expect(tracker.isCurrent(pending.requestId, "0000000001")).toBe(false);
   });
 });
 

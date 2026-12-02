@@ -152,6 +152,105 @@ test.describe("MD4 Similitud semántica", () => {
     });
   }
 
+  test("ignora respuesta demorada de A cuando el usuario selecciona B antes de recibirla", async ({ page }) => {
+    await page.route("**/api/v1/md4/articulos*", async route => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          data: {
+            items: [
+              {
+                article_id: "0000000001",
+                name: "Origen A Lento",
+                product_type_name: "Shirt",
+                color: "White",
+                description: "Prenda A",
+              },
+              {
+                article_id: "0000000006",
+                name: "Origen B Rápido",
+                product_type_name: "Trousers",
+                color: "Black",
+                description: "Prenda B",
+              },
+            ],
+            total: 2,
+            offset: 0,
+            limit: 12,
+          },
+          metadata: SYNTHETIC_META,
+        }),
+      });
+    });
+
+    await page.route("**/api/v1/md4/similares", async route => {
+      const payload = route.request().postDataJSON() as { article_id?: string };
+      if (payload.article_id === "0000000001") {
+        await new Promise(resolve => setTimeout(resolve, 600));
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            data: {
+              origin: "0000000001",
+              neighbors: [
+                {
+                  article: {
+                    article_id: "0000000003",
+                    name: "Vecino Exclusivo de A",
+                    product_type_name: "Shirt",
+                    color: "Beige",
+                    description: "Solo de A",
+                  },
+                  cosine: 0.91,
+                },
+              ],
+            },
+            metadata: { ...SYNTHETIC_META, unit: "similitud coseno [-1, 1]" },
+          }),
+        });
+        return;
+      }
+
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          data: {
+            origin: "0000000006",
+            neighbors: [
+              {
+                article: {
+                  article_id: "0000000007",
+                  name: "Vecino Exclusivo de B",
+                  product_type_name: "Trousers",
+                  color: "Khaki",
+                  description: "Solo de B",
+                },
+                cosine: 0.88,
+              },
+            ],
+          },
+          metadata: { ...SYNTHETIC_META, unit: "similitud coseno [-1, 1]" },
+        }),
+      });
+    });
+
+    await page.goto("/similitud");
+    await expect(page.getByText("Mostrando 1–2 de 2 artículos")).toBeVisible();
+
+    // Lanza consulta lenta para A (0000000001) e inmediatamente cambia a B (0000000006) en el listado.
+    await page.getByRole("button", { name: "Consultar 5 similares" }).click();
+    await page.getByRole("button", { name: /0000000006/ }).last().click();
+    await page.getByRole("button", { name: "Consultar 5 similares" }).click();
+
+    await expect(page.getByText("Vecino Exclusivo de B")).toBeVisible();
+    await page.waitForTimeout(800);
+    await expect(page.getByText("Vecino Exclusivo de B")).toBeVisible();
+    await expect(page.getByText("Vecino Exclusivo de A")).toHaveCount(0);
+  });
+
   for (const size of [{ width: 1366, height: 768 }, { width: 1440, height: 900 }]) {
     test(`recorrido real extremo a extremo sin interceptar API ${size.width}x${size.height}`, async ({ page, request }) => {
       const healthRes = await request.get("http://127.0.0.1:8000/api/v1/health");
