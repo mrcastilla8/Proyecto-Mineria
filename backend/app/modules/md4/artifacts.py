@@ -1,4 +1,4 @@
-"""Auditoría, validación de integridad y preparación offline de artefactos MD4."""
+"""Auditoría estricta, verificación de manifests y preparación atómica de artefactos MD4."""
 
 from __future__ import annotations
 
@@ -9,8 +9,10 @@ import hashlib
 import importlib.util
 import json
 import math
+import os
 import re
 import shutil
+import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -23,13 +25,32 @@ from .npy_reader import HAS_NUMPY, load_npy, save_npy_f32, save_npy_i32
 CATALOG_FILENAMES = ("catalogo_indice.csv.gz", "catalogo_indice.csv")
 EMBEDDINGS_FILENAME = "sbert_unicos.npy"
 MAPPING_FILENAME = "articulo_a_texto_unico.npy"
+EVAL_SUMMARY_CSV_FILENAME = "md4_aporte_vs_jerarquia.csv"
+EVAL_COUNTS_CSV_FILENAME = "md4_aporte_vs_jerarquia_conteos.csv"
 EVAL_CSV_FILENAME = "md4_comparacion_topk_modelos.csv"
 EVAL_DICT_FILENAME = "md4_diccionario_metricas.json"
+EVAL_STATUS_FILENAME = "md4_estado_semana12.json"
 MANIFEST_FILENAME = "manifest.json"
 
-DEFAULT_SBERT_MODEL = "all-MiniLM-L6-v2"
+DEFAULT_SBERT_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 DEFAULT_SBERT_DIM = 384
 ARTICLE_ID_RE = re.compile(r"^[0-9]{10}$")
+
+
+@dataclass(slots=True, frozen=True)
+class MD4Invariants:
+    article_count: int
+    unique_text_count: int
+    embedding_dim: int
+    model_name: str = DEFAULT_SBERT_MODEL
+
+
+PRODUCTION_INVARIANTS = MD4Invariants(
+    article_count=105_542,
+    unique_text_count=43_779,
+    embedding_dim=384,
+    model_name=DEFAULT_SBERT_MODEL,
+)
 
 
 class MD4ArtifactConfigError(RuntimeError):
@@ -41,7 +62,7 @@ class MD4ArtifactMissingError(FileNotFoundError):
 
 
 class MD4ArtifactCorruptedError(ValueError):
-    """Los artefactos de MD4 están corruptos o desalineados."""
+    """Los artefactos de MD4 están corruptos, incompletos o desalineados."""
 
 
 @dataclass(slots=True, frozen=True)
@@ -52,6 +73,9 @@ class MD4ArtifactPaths:
     mapping: Path
     eval_csv: Path
     eval_dict: Path
+    eval_summary_csv: Path | None
+    eval_counts_csv: Path | None
+    eval_status_json: Path | None
     manifest: Path | None
 
 
@@ -66,6 +90,17 @@ class MD4AuditResult:
     has_verified_photos: bool
     sha256: dict[str, str]
     artifact_version: str
+    alignment_verified: bool
+
+
+@dataclass(slots=True, frozen=True)
+class PrivateSourcesLayout:
+    md4_root: Path
+    models_dir: Path
+    evidences_dir: Path
+    articles_parquet: Path | None
+    source_manifests: dict[str, Any]
+    source_sha256: dict[str, str]
 
 
 def sha256_file(path: Path) -> str:
@@ -91,7 +126,7 @@ def resolve_md4_dir() -> Path:
 
 
 def locate_md4_files(md4_dir: Path) -> MD4ArtifactPaths:
-    """Ubica los artefactos requeridos dentro del directorio MD4 sin exponer rutas en errores."""
+    """Ubica los artefactos preparados dentro de HM_ARTIFACT_ROOT/md4 sin exponer rutas."""
     catalog_path: Path | None = None
     for candidate in CATALOG_FILENAMES:
         p = md4_dir / candidate
@@ -103,6 +138,9 @@ def locate_md4_files(md4_dir: Path) -> MD4ArtifactPaths:
     mapping = md4_dir / MAPPING_FILENAME
     eval_csv = md4_dir / EVAL_CSV_FILENAME
     eval_dict = md4_dir / EVAL_DICT_FILENAME
+    eval_summary = md4_dir / EVAL_SUMMARY_CSV_FILENAME
+    eval_counts = md4_dir / EVAL_COUNTS_CSV_FILENAME
+    eval_status = md4_dir / EVAL_STATUS_FILENAME
     manifest = md4_dir / MANIFEST_FILENAME
 
     missing: list[str] = []
@@ -122,6 +160,9 @@ def locate_md4_files(md4_dir: Path) -> MD4ArtifactPaths:
         mapping=mapping,
         eval_csv=eval_csv,
         eval_dict=eval_dict,
+        eval_summary_csv=eval_summary if eval_summary.is_file() else None,
+        eval_counts_csv=eval_counts if eval_counts.is_file() else None,
+        eval_status_json=eval_status if eval_status.is_file() else None,
         manifest=manifest if manifest.is_file() else None,
     )
 
@@ -144,8 +185,11 @@ def _validate_embeddings_and_mapping(
     embeddings: Any,
     mapping: Any,
     article_count: int,
-    expected_dim: int | None,
-) -> tuple[int, int]:
+    catalog_text_indices: list[int | None],
+    invariants: MD4Invariants | None,
+    *,
+    full_vector_scan: bool,
+) -> tuple[int, int, bool]:
     if getattr(mapping, "ndim", 0) != 1:
         raise MD4ArtifactCorruptedError("El mapping articulo_a_texto_unico debe ser un vector 1D")
     if len(mapping) != article_count:
@@ -158,10 +202,23 @@ def _validate_embeddings_and_mapping(
     unique_count, dim = int(embeddings.shape[0]), int(embeddings.shape[1])
     if unique_count <= 0 or dim <= 0:
         raise MD4ArtifactCorruptedError("La matriz sbert_unicos no puede estar vacía")
-    if expected_dim is not None and dim != expected_dim:
-        raise MD4ArtifactCorruptedError(
-            f"Dimensión de embeddings inválida: esperada {expected_dim}, obtenida {dim}"
-        )
+
+    if invariants is not None:
+        if article_count != invariants.article_count:
+            raise MD4ArtifactCorruptedError(
+                f"Cantidad de artículos incompatible: esperado {invariants.article_count}, obtenido {article_count}"
+            )
+        if unique_count != invariants.unique_text_count:
+            raise MD4ArtifactCorruptedError(
+                f"Cantidad de textos únicos incompatible: esperado {invariants.unique_text_count}, obtenido {unique_count}"
+            )
+        if dim != invariants.embedding_dim:
+            raise MD4ArtifactCorruptedError(
+                f"Dimensión de embeddings inválida: esperada {invariants.embedding_dim}, obtenida {dim}"
+            )
+
+    alignment_verified = False
+    has_catalog_tid = all(val is not None for val in catalog_text_indices)
 
     if HAS_NUMPY:
         import numpy as np  # type: ignore[import-not-found]
@@ -170,69 +227,110 @@ def _validate_embeddings_and_mapping(
             raise MD4ArtifactCorruptedError("El mapping debe tener tipo entero")
         if int(mapping.min()) < 0 or int(mapping.max()) >= unique_count:
             raise MD4ArtifactCorruptedError("El mapping contiene índices de texto fuera de rango")
+        if has_catalog_tid:
+            expected_arr = np.asarray(catalog_text_indices, dtype=mapping.dtype)
+            if not bool(np.array_equal(mapping, expected_arr)):
+                raise MD4ArtifactCorruptedError(
+                    "Desalineación fila a fila entre catálogo (fila_texto_unico) y articulo_a_texto_unico.npy"
+                )
+            alignment_verified = True
         if not np.issubdtype(embeddings.dtype, np.floating):
             raise MD4ArtifactCorruptedError("La matriz de embeddings debe tener tipo flotante")
-        if not bool(np.isfinite(embeddings).all()):
-            raise MD4ArtifactCorruptedError("La matriz de embeddings contiene valores NaN o infinitos")
-        norms = np.linalg.norm(embeddings, axis=1)
-        if not bool(np.all(norms > 0.0)):
-            raise MD4ArtifactCorruptedError("La matriz de embeddings contiene vectores de norma cero")
+        if full_vector_scan:
+            if not bool(np.isfinite(embeddings).all()):
+                raise MD4ArtifactCorruptedError("La matriz de embeddings contiene valores NaN o infinitos")
+            norms = np.linalg.norm(embeddings, axis=1)
+            if not bool(np.all(norms > 0.0)):
+                raise MD4ArtifactCorruptedError("La matriz de embeddings contiene vectores de norma cero")
     else:
         if mapping.kind not in ("i", "u"):
             raise MD4ArtifactCorruptedError("El mapping debe tener tipo entero")
-        for idx in mapping.flat:
+        for row_idx, idx in enumerate(mapping.flat):
             if idx < 0 or idx >= unique_count:
                 raise MD4ArtifactCorruptedError("El mapping contiene índices de texto fuera de rango")
+            if has_catalog_tid and int(idx) != catalog_text_indices[row_idx]:
+                raise MD4ArtifactCorruptedError(
+                    "Desalineación fila a fila entre catálogo (fila_texto_unico) y articulo_a_texto_unico.npy"
+                )
+        alignment_verified = has_catalog_tid
         if embeddings.kind != "f":
             raise MD4ArtifactCorruptedError("La matriz de embeddings debe tener tipo flotante")
-        flat = embeddings.flat
-        for row_idx in range(unique_count):
-            start = row_idx * dim
-            norm_sq = 0.0
-            for val in flat[start : start + dim]:
-                if not math.isfinite(val):
-                    raise MD4ArtifactCorruptedError(
-                        "La matriz de embeddings contiene valores NaN o infinitos"
-                    )
-                norm_sq += val * val
-            if norm_sq <= 0.0:
-                raise MD4ArtifactCorruptedError("La matriz de embeddings contiene vectores de norma cero")
+        if full_vector_scan:
+            flat = embeddings.flat
+            for row_idx in range(unique_count):
+                start = row_idx * dim
+                norm_sq = 0.0
+                for val in flat[start : start + dim]:
+                    if not math.isfinite(val):
+                        raise MD4ArtifactCorruptedError(
+                            "La matriz de embeddings contiene valores NaN o infinitos"
+                        )
+                    norm_sq += val * val
+                if norm_sq <= 0.0:
+                    raise MD4ArtifactCorruptedError("La matriz de embeddings contiene vectores de norma cero")
 
-    return unique_count, dim
+    return unique_count, dim, alignment_verified
 
 
-def audit_md4_artifacts(md4_dir: Path, *, expected_dim: int | None = None) -> MD4AuditResult:
-    """Audita integridad SHA-256, formatos, alineación 105542->43779 y finitud de vectores."""
+def audit_md4_artifacts(
+    md4_dir: Path,
+    *,
+    invariants: MD4Invariants | None = PRODUCTION_INVARIANTS,
+    expected_dim: int | None = None,
+    require_manifest: bool = True,
+    full_vector_scan: bool = True,
+) -> MD4AuditResult:
+    """Audita integridad SHA-256, manifest obligatorio, invariantes y alineación catálogo/mapping/embeddings."""
+    effective_invariants = invariants
+    if expected_dim is not None and effective_invariants is not None and expected_dim != effective_invariants.embedding_dim:
+        effective_invariants = MD4Invariants(
+            article_count=effective_invariants.article_count,
+            unique_text_count=effective_invariants.unique_text_count,
+            embedding_dim=expected_dim,
+            model_name=effective_invariants.model_name,
+        )
+
     paths = locate_md4_files(md4_dir)
-    hashes = {
-        paths.catalog.name: sha256_file(paths.catalog),
-        paths.embeddings.name: sha256_file(paths.embeddings),
-        paths.mapping.name: sha256_file(paths.mapping),
-        paths.eval_csv.name: sha256_file(paths.eval_csv),
-        paths.eval_dict.name: sha256_file(paths.eval_dict),
-    }
+    tracked_paths = [paths.catalog, paths.embeddings, paths.mapping, paths.eval_csv, paths.eval_dict]
+    for opt_path in (paths.eval_summary_csv, paths.eval_counts_csv, paths.eval_status_json):
+        if opt_path is not None:
+            tracked_paths.append(opt_path)
 
-    artifact_version = "1.0.0"
+    hashes = {p.name: sha256_file(p) for p in tracked_paths}
+
+    artifact_version = "unverified"
+    if require_manifest and paths.manifest is None:
+        raise MD4ArtifactMissingError(f"Manifest obligatorio ausente: {MANIFEST_FILENAME}")
+
+    manifest_data: dict[str, Any] | None = None
     if paths.manifest is not None:
         try:
-            manifest_data = json.loads(paths.manifest.read_text(encoding="utf-8"))
+            loaded = json.loads(paths.manifest.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             raise MD4ArtifactCorruptedError("El archivo manifest.json de MD4 es inválido") from exc
-        if not isinstance(manifest_data, dict):
+        if not isinstance(loaded, dict):
             raise MD4ArtifactCorruptedError("Estructura de manifest.json inválida")
-        if isinstance(manifest_data.get("artifact_version"), str) and manifest_data["artifact_version"].strip():
-            artifact_version = manifest_data["artifact_version"].strip()
+        manifest_data = loaded
+
+        raw_ver = manifest_data.get("artifact_version")
+        if not isinstance(raw_ver, str) or not raw_ver.strip():
+            raise MD4ArtifactCorruptedError("manifest.json sin artifact_version válido")
+        artifact_version = raw_ver.strip()
+
         manifest_files = manifest_data.get("files")
-        if isinstance(manifest_files, dict):
-            for fname, actual_hash in hashes.items():
-                expected_hash = manifest_files.get(fname)
-                if expected_hash is not None and expected_hash != actual_hash:
-                    raise MD4ArtifactCorruptedError(
-                        f"SHA-256 incompatible en artefacto {fname}"
-                    )
+        if not isinstance(manifest_files, dict) or not manifest_files:
+            raise MD4ArtifactCorruptedError("manifest.json sin diccionario 'files' de hashes")
+
+        for fname, actual_hash in hashes.items():
+            expected_hash = manifest_files.get(fname)
+            if not isinstance(expected_hash, str) or not re.match(r"^[a-f0-9]{64}$", expected_hash):
+                raise MD4ArtifactCorruptedError(f"Hash ausente o inválido en manifest.json para {fname}")
+            if expected_hash != actual_hash:
+                raise MD4ArtifactCorruptedError(f"SHA-256 incompatible en artefacto {fname}")
 
     seen_ids: set[str] = set()
     product_types: set[str] = set()
+    catalog_text_indices: list[int | None] = []
     color_present = 0
     description_present = 0
     article_count = 0
@@ -246,7 +344,13 @@ def audit_md4_artifacts(md4_dir: Path, *, expected_dim: int | None = None) -> MD
             col_name = _pick_column(reader.fieldnames, "name", "prod_name")
             col_type = _pick_column(reader.fieldnames, "product_type_name")
             col_color = _pick_column(reader.fieldnames, "color", "colour_group_name")
-            col_desc = _pick_column(reader.fieldnames, "description", "detail_desc")
+            col_desc = _pick_column(
+                reader.fieldnames,
+                "description",
+                "descripcion_normalizada",
+                "detail_desc",
+            )
+            col_tid = _pick_column(reader.fieldnames, "fila_texto_unico", "id_texto_unico")
             if not col_id or not col_name or not col_type:
                 raise MD4ArtifactCorruptedError(
                     "Catálogo MD4 sin columnas obligatorias (article_id, name/prod_name, product_type_name)"
@@ -267,6 +371,17 @@ def audit_md4_artifacts(md4_dir: Path, *, expected_dim: int | None = None) -> MD
                     raise MD4ArtifactCorruptedError("Artículo con nombre o tipo de producto vacío")
                 product_types.add(ptype)
 
+                if col_tid:
+                    raw_tid = (row.get(col_tid) or "").strip()
+                    if not raw_tid:
+                        raise MD4ArtifactCorruptedError("Artículo sin fila_texto_unico")
+                    try:
+                        catalog_text_indices.append(int(raw_tid))
+                    except ValueError as exc:
+                        raise MD4ArtifactCorruptedError("fila_texto_unico no entero en catálogo") from exc
+                else:
+                    catalog_text_indices.append(None)
+
                 if col_color and (row.get(col_color) or "").strip():
                     color_present += 1
                 if col_desc and (row.get(col_desc) or "").strip():
@@ -284,7 +399,27 @@ def audit_md4_artifacts(md4_dir: Path, *, expected_dim: int | None = None) -> MD
     except (OSError, ValueError) as exc:
         raise MD4ArtifactCorruptedError(f"Error al cargar arreglos .npy: {exc}") from exc
 
-    unique_count, dim = _validate_embeddings_and_mapping(embeddings, mapping, article_count, expected_dim)
+    unique_count, dim, alignment_verified = _validate_embeddings_and_mapping(
+        embeddings,
+        mapping,
+        article_count,
+        catalog_text_indices,
+        effective_invariants,
+        full_vector_scan=full_vector_scan,
+    )
+
+    if effective_invariants is None and expected_dim is not None and dim != expected_dim:
+        raise MD4ArtifactCorruptedError(
+            f"Dimensión de embeddings inválida: esperada {expected_dim}, obtenida {dim}"
+        )
+
+    if manifest_data is not None:
+        if "article_count" in manifest_data and manifest_data["article_count"] != article_count:
+            raise MD4ArtifactCorruptedError("Conteo de artículos incompatible con manifest.json")
+        if "unique_text_count" in manifest_data and manifest_data["unique_text_count"] != unique_count:
+            raise MD4ArtifactCorruptedError("Conteo de textos únicos incompatible con manifest.json")
+        if "embedding_dim" in manifest_data and manifest_data["embedding_dim"] != dim:
+            raise MD4ArtifactCorruptedError("Dimensión de embeddings incompatible con manifest.json")
 
     try:
         with paths.eval_csv.open("r", encoding="utf-8", newline="") as fh:
@@ -307,6 +442,113 @@ def audit_md4_artifacts(md4_dir: Path, *, expected_dim: int | None = None) -> MD
         has_verified_photos=False,
         sha256=hashes,
         artifact_version=artifact_version,
+        alignment_verified=alignment_verified,
+    )
+
+
+def safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
+    """Extrae un ZIP verificando que ninguna entrada escriba fuera de dest_dir (anti zip-slip)."""
+    resolved_dest = dest_dir.resolve()
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for member in zf.infolist():
+            target = (resolved_dest / member.filename).resolve()
+            if target != resolved_dest and resolved_dest not in target.parents:
+                raise MD4ArtifactCorruptedError(
+                    f"Entrada ZIP insegura detectada fuera del directorio destino: {member.filename}"
+                )
+        zf.extractall(resolved_dest)
+
+
+def _verify_export_manifest(base_dir: Path, manifest_path: Path, label: str) -> tuple[dict[str, Any], dict[str, str]]:
+    if not manifest_path.is_file():
+        raise MD4ArtifactMissingError(f"Falta manifest original de {label}: {manifest_path.name}")
+    try:
+        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise MD4ArtifactCorruptedError(f"Manifest original inválido en {label}") from exc
+
+    entries = payload.get("archivos")
+    if not isinstance(entries, list) or not entries:
+        raise MD4ArtifactCorruptedError(f"Manifest original de {label} sin lista 'archivos'")
+
+    verified_hashes: dict[str, str] = {}
+    for entry in entries:
+        rel = entry.get("ruta")
+        expected_sha = entry.get("sha256")
+        expected_size = entry.get("tamano_bytes")
+        if not isinstance(rel, str) or not isinstance(expected_sha, str):
+            raise MD4ArtifactCorruptedError(f"Entrada mal formada en manifest original de {label}")
+        target = (base_dir / rel).resolve()
+        if base_dir.resolve() not in target.parents and target != base_dir.resolve():
+            raise MD4ArtifactCorruptedError(f"Ruta fuera de alcance en manifest original de {label}")
+        if not target.is_file():
+            raise MD4ArtifactMissingError(f"Archivo declarado en manifest de {label} no encontrado: {rel}")
+        if isinstance(expected_size, int) and target.stat().st_size != expected_size:
+            raise MD4ArtifactCorruptedError(f"Tamaño incompatible para {rel} en {label}")
+        actual_sha = sha256_file(target)
+        if actual_sha != expected_sha:
+            raise MD4ArtifactCorruptedError(f"SHA-256 original incompatible para {rel} en {label}")
+        verified_hashes[f"{label}/{rel}"] = actual_sha
+
+    return payload, verified_hashes
+
+
+def discover_private_sources(md4_root: Path) -> PrivateSourcesLayout:
+    """Descubre y verifica los artefactos originales dentro de Proyecto-Mineria-artefactos/md4."""
+    modelos_container = md4_root / "modelos" / "MD4"
+    if not modelos_container.is_dir():
+        raise MD4ArtifactMissingError("Subcarpeta privada modelos/MD4 no encontrada")
+
+    models_base = modelos_container / "HM_MD4_Modelos_PRIVADO" / "md4"
+    models_zip = modelos_container / "HM_MD4_Modelos_PRIVADO.zip"
+    if not models_base.is_dir() and models_zip.is_file():
+        safe_extract_zip(models_zip, modelos_container / "HM_MD4_Modelos_PRIVADO")
+
+    evidences_base = modelos_container / "HM_MD4_Evidencias" / "md4"
+    evidences_zip = modelos_container / "HM_MD4_Evidencias.zip"
+    if not evidences_base.is_dir() and evidences_zip.is_file():
+        safe_extract_zip(evidences_zip, modelos_container / "HM_MD4_Evidencias")
+
+    if not models_base.is_dir():
+        raise MD4ArtifactMissingError("No se encontró la carpeta extraída HM_MD4_Modelos_PRIVADO/md4")
+    if not evidences_base.is_dir():
+        raise MD4ArtifactMissingError("No se encontró la carpeta extraída HM_MD4_Evidencias/md4")
+
+    mod_manifest, mod_hashes = _verify_export_manifest(
+        models_base, models_base / "manifest_exportacion.json", "modelos_privado"
+    )
+    ev_manifest, ev_hashes = _verify_export_manifest(
+        evidences_base, evidences_base / "manifest_exportacion.json", "evidencias"
+    )
+
+    all_source_hashes = {**mod_hashes, **ev_hashes}
+    source_manifests: dict[str, Any] = {
+        "modelos_generado_utc": mod_manifest.get("generado_utc"),
+        "evidencias_generado_utc": ev_manifest.get("generado_utc"),
+    }
+
+    parquet_path = md4_root / "dataset" / "articles_preparado.parquet"
+    if parquet_path.is_file():
+        parquet_sha = sha256_file(parquet_path)
+        all_source_hashes["dataset/articles_preparado.parquet"] = parquet_sha
+        entrada_path = evidences_base / "entrada_y_entorno.json"
+        if entrada_path.is_file():
+            entrada_data = json.loads(entrada_path.read_text(encoding="utf-8"))
+            expected_articles_sha = (entrada_data.get("sha256") or {}).get("articles")
+            if expected_articles_sha and expected_articles_sha != parquet_sha:
+                raise MD4ArtifactCorruptedError(
+                    "SHA-256 de articles_preparado.parquet no coincide con entrada_y_entorno.json"
+                )
+            source_manifests["articles_parquet_sha256_verificado"] = parquet_sha
+
+    return PrivateSourcesLayout(
+        md4_root=md4_root,
+        models_dir=models_base / "modelos",
+        evidences_dir=evidences_base,
+        articles_parquet=parquet_path if parquet_path.is_file() else None,
+        source_manifests=source_manifests,
+        source_sha256=all_source_hashes,
     )
 
 
@@ -324,7 +566,7 @@ def _iter_source_catalog(source_path: Path):
     if suffixes.endswith(".parquet"):
         if importlib.util.find_spec("pyarrow") is None:
             raise MD4ArtifactConfigError(
-                "Leer Parquet requiere pyarrow; use CSV exportado o instale pyarrow offline"
+                "Leer Parquet requiere pyarrow; use catalogo_indice.csv.gz o instale pyarrow offline"
             )
         import pyarrow.parquet as pq  # type: ignore[import-not-found]
 
@@ -343,6 +585,96 @@ def _iter_source_catalog(source_path: Path):
             yield row
 
 
+def _promote_staging_dir(staging_dir: Path, output_dir: Path) -> None:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    for item in staging_dir.iterdir():
+        if item.is_file():
+            os.replace(item, output_dir / item.name)
+
+
+def prepare_from_private_layout(
+    md4_root: Path,
+    *,
+    invariants: MD4Invariants | None = PRODUCTION_INVARIANTS,
+) -> MD4AuditResult:
+    """Prepara atómicamente los artefactos MD4 en <HM_ARTIFACT_ROOT>/md4 sin tocar originales."""
+    layout = discover_private_sources(md4_root)
+    config_path = layout.models_dir / "configuracion.json"
+    config_data: dict[str, Any] = {}
+    if config_path.is_file():
+        config_data = json.loads(config_path.read_text(encoding="utf-8"))
+
+    if invariants is not None and config_data:
+        if config_data.get("N_articulos") != invariants.article_count:
+            raise MD4ArtifactCorruptedError("configuracion.json incompatible en N_articulos")
+        if config_data.get("N_textos_unicos") != invariants.unique_text_count:
+            raise MD4ArtifactCorruptedError("configuracion.json incompatible en N_textos_unicos")
+        if config_data.get("dimension_SentenceBERT") != invariants.embedding_dim:
+            raise MD4ArtifactCorruptedError("configuracion.json incompatible en dimension_SentenceBERT")
+
+    staging_dir = md4_root / f".prepare_tmp_{os.getpid()}"
+    if staging_dir.exists():
+        shutil.rmtree(staging_dir)
+    staging_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        src_catalog = layout.models_dir / CATALOG_FILENAMES[0]
+        src_emb = layout.models_dir / EMBEDDINGS_FILENAME
+        src_map = layout.models_dir / MAPPING_FILENAME
+        src_eval_csv = layout.evidences_dir / EVAL_CSV_FILENAME
+        src_eval_dict = layout.evidences_dir / EVAL_DICT_FILENAME
+        src_summary = layout.evidences_dir / EVAL_SUMMARY_CSV_FILENAME
+        src_counts = layout.evidences_dir / EVAL_COUNTS_CSV_FILENAME
+        src_status = layout.evidences_dir / EVAL_STATUS_FILENAME
+
+        for req in (src_catalog, src_emb, src_map, src_eval_csv, src_eval_dict, src_summary, src_counts, src_status):
+            if not req.is_file():
+                raise MD4ArtifactMissingError(f"Archivo fuente requerido ausente: {req.name}")
+            shutil.copy2(req, staging_dir / req.name)
+
+        pre_audit = audit_md4_artifacts(
+            staging_dir,
+            invariants=invariants,
+            require_manifest=False,
+            full_vector_scan=True,
+        )
+        version = str(
+            layout.source_manifests.get("modelos_generado_utc") or "md4-semana12-v1"
+        )[:32]
+        manifest_payload = {
+            "module": "md4",
+            "model": invariants.model_name if invariants else DEFAULT_SBERT_MODEL,
+            "artifact_version": version,
+            "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+            "article_count": pre_audit.article_count,
+            "unique_text_count": pre_audit.unique_text_count,
+            "embedding_dim": pre_audit.embedding_dim,
+            "product_type_count": pre_audit.product_type_count,
+            "color_coverage": pre_audit.color_coverage,
+            "description_coverage": pre_audit.description_coverage,
+            "alignment_verified": pre_audit.alignment_verified,
+            "has_verified_photos": False,
+            "source_manifests": layout.source_manifests,
+            "source_sha256": layout.source_sha256,
+            "files": pre_audit.sha256,
+        }
+        (staging_dir / MANIFEST_FILENAME).write_text(
+            json.dumps(manifest_payload, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        final_audit = audit_md4_artifacts(
+            staging_dir,
+            invariants=invariants,
+            require_manifest=True,
+            full_vector_scan=True,
+        )
+        _promote_staging_dir(staging_dir, md4_root)
+        return final_audit
+    finally:
+        if staging_dir.exists():
+            shutil.rmtree(staging_dir, ignore_errors=True)
+
+
 def prepare_md4_artifacts(
     *,
     catalog_source: Path,
@@ -352,79 +684,129 @@ def prepare_md4_artifacts(
     eval_dict_source: Path,
     output_dir: Path,
     artifact_version: str = "1.0.0",
+    invariants: MD4Invariants | None = PRODUCTION_INVARIANTS,
     expected_dim: int | None = None,
 ) -> MD4AuditResult:
-    """Prepara de forma reproducible los artefactos compactos MD4 y genera manifest.json."""
+    """Prepara atómicamente artefactos MD4 en output_dir desde archivos explícitos (preserva previos si falla)."""
     output_dir.mkdir(parents=True, exist_ok=True)
-    out_catalog = output_dir / CATALOG_FILENAMES[0]
+    staging_dir = output_dir / f".prepare_tmp_{os.getpid()}"
+    if staging_dir.exists():
+        shutil.rmtree(staging_dir)
+    staging_dir.mkdir(parents=True, exist_ok=True)
 
-    with gzip.open(out_catalog, mode="wt", encoding="utf-8", newline="") as out_fh:
-        writer = csv.DictWriter(
-            out_fh,
-            fieldnames=["article_id", "name", "product_type_name", "color", "description"],
-        )
-        writer.writeheader()
-        for row in _iter_source_catalog(catalog_source):
-            aid = _normalize_article_id(row.get("article_id", ""))
-            name = str(row.get("name") or row.get("prod_name") or "").strip()
-            ptype = str(row.get("product_type_name") or "").strip()
-            color = str(row.get("color") or row.get("colour_group_name") or "").strip()
-            desc = str(row.get("description") or row.get("detail_desc") or "").strip()
-            writer.writerow(
-                {
-                    "article_id": aid,
-                    "name": name,
-                    "product_type_name": ptype,
-                    "color": color,
-                    "description": desc,
-                }
-            )
+    try:
+        out_catalog = staging_dir / CATALOG_FILENAMES[0]
+        with gzip.open(out_catalog, mode="wt", encoding="utf-8", newline="") as out_fh:
+            fieldnames = ["article_id", "name", "product_type_name", "color", "description", "fila_texto_unico"]
+            writer = csv.DictWriter(out_fh, fieldnames=fieldnames)
+            writer.writeheader()
+            for row in _iter_source_catalog(catalog_source):
+                aid = _normalize_article_id(row.get("article_id", ""))
+                name = str(row.get("name") or row.get("prod_name") or "").strip()
+                ptype = str(row.get("product_type_name") or "").strip()
+                color = str(row.get("color") or row.get("colour_group_name") or "").strip()
+                desc = str(
+                    row.get("description")
+                    or row.get("descripcion_normalizada")
+                    or row.get("detail_desc")
+                    or ""
+                ).strip()
+                tid = str(row.get("fila_texto_unico") or row.get("id_texto_unico") or "").strip()
+                writer.writerow(
+                    {
+                        "article_id": aid,
+                        "name": name,
+                        "product_type_name": ptype,
+                        "color": color,
+                        "description": desc,
+                        "fila_texto_unico": tid,
+                    }
+                )
 
-    emb_dest = output_dir / EMBEDDINGS_FILENAME
-    map_dest = output_dir / MAPPING_FILENAME
-    csv_dest = output_dir / EVAL_CSV_FILENAME
-    dict_dest = output_dir / EVAL_DICT_FILENAME
+        if not any(row_has_tid := _check_catalog_has_tid(out_catalog)):
+            pass  # Si la fuente no tenía fila_texto_unico, limpiamos columna vacía abajo.
+        if not row_has_tid:
+            _strip_empty_tid_column(out_catalog)
 
-    if embeddings_source.resolve() != emb_dest.resolve():
-        emb_arr = load_npy(embeddings_source)
-        if HAS_NUMPY:
-            shutil.copy2(embeddings_source, emb_dest)
-        else:
-            save_npy_f32(emb_dest, emb_arr.tolist())
+        emb_dest = staging_dir / EMBEDDINGS_FILENAME
+        map_dest = staging_dir / MAPPING_FILENAME
+        csv_dest = staging_dir / EVAL_CSV_FILENAME
+        dict_dest = staging_dir / EVAL_DICT_FILENAME
 
-    if mapping_source.resolve() != map_dest.resolve():
-        map_arr = load_npy(mapping_source)
-        if HAS_NUMPY:
-            shutil.copy2(mapping_source, map_dest)
-        else:
-            save_npy_i32(map_dest, map_arr.tolist())
-
-    if eval_csv_source.resolve() != csv_dest.resolve():
+        # Validar sin convertir toda la matriz a listas Python cuando no es necesario.
+        load_npy(embeddings_source)
+        load_npy(mapping_source)
+        shutil.copy2(embeddings_source, emb_dest)
+        shutil.copy2(mapping_source, map_dest)
         shutil.copy2(eval_csv_source, csv_dest)
-    if eval_dict_source.resolve() != dict_dest.resolve():
         shutil.copy2(eval_dict_source, dict_dest)
 
-    manifest_path = output_dir / MANIFEST_FILENAME
-    if manifest_path.exists():
-        manifest_path.unlink()
+        pre_audit = audit_md4_artifacts(
+            staging_dir,
+            invariants=invariants,
+            expected_dim=expected_dim,
+            require_manifest=False,
+            full_vector_scan=True,
+        )
+        manifest_payload = {
+            "module": "md4",
+            "model": invariants.model_name if invariants else DEFAULT_SBERT_MODEL,
+            "artifact_version": artifact_version,
+            "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+            "article_count": pre_audit.article_count,
+            "unique_text_count": pre_audit.unique_text_count,
+            "embedding_dim": pre_audit.embedding_dim,
+            "product_type_count": pre_audit.product_type_count,
+            "color_coverage": pre_audit.color_coverage,
+            "description_coverage": pre_audit.description_coverage,
+            "alignment_verified": pre_audit.alignment_verified,
+            "has_verified_photos": False,
+            "source_sha256": {
+                catalog_source.name: sha256_file(catalog_source),
+                embeddings_source.name: sha256_file(embeddings_source),
+                mapping_source.name: sha256_file(mapping_source),
+                eval_csv_source.name: sha256_file(eval_csv_source),
+                eval_dict_source.name: sha256_file(eval_dict_source),
+            },
+            "files": pre_audit.sha256,
+        }
+        (staging_dir / MANIFEST_FILENAME).write_text(
+            json.dumps(manifest_payload, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        final_audit = audit_md4_artifacts(
+            staging_dir,
+            invariants=invariants,
+            expected_dim=expected_dim,
+            require_manifest=True,
+            full_vector_scan=True,
+        )
+        _promote_staging_dir(staging_dir, output_dir)
+        return final_audit
+    finally:
+        if staging_dir.exists():
+            shutil.rmtree(staging_dir, ignore_errors=True)
 
-    audit = audit_md4_artifacts(output_dir, expected_dim=expected_dim)
-    manifest_payload = {
-        "module": "md4",
-        "model": DEFAULT_SBERT_MODEL,
-        "artifact_version": artifact_version,
-        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
-        "article_count": audit.article_count,
-        "unique_text_count": audit.unique_text_count,
-        "embedding_dim": audit.embedding_dim,
-        "product_type_count": audit.product_type_count,
-        "color_coverage": audit.color_coverage,
-        "description_coverage": audit.description_coverage,
-        "has_verified_photos": False,
-        "files": audit.sha256,
-    }
-    manifest_path.write_text(json.dumps(manifest_payload, indent=2, ensure_ascii=False), encoding="utf-8")
-    return audit_md4_artifacts(output_dir, expected_dim=expected_dim)
+
+def _check_catalog_has_tid(catalog_gz: Path) -> tuple[bool]:
+    with gzip.open(catalog_gz, mode="rt", encoding="utf-8", newline="") as fh:
+        for row in csv.DictReader(fh):
+            return (bool((row.get("fila_texto_unico") or "").strip()),)
+    return (False,)
+
+
+def _strip_empty_tid_column(catalog_gz: Path) -> None:
+    tmp_gz = catalog_gz.with_suffix(".tmp.gz")
+    with gzip.open(catalog_gz, mode="rt", encoding="utf-8", newline="") as in_fh, gzip.open(
+        tmp_gz, mode="wt", encoding="utf-8", newline=""
+    ) as out_fh:
+        reader = csv.DictReader(in_fh)
+        cols = [c for c in (reader.fieldnames or []) if c != "fila_texto_unico"]
+        writer = csv.DictWriter(out_fh, fieldnames=cols)
+        writer.writeheader()
+        for row in reader:
+            writer.writerow({k: row[k] for k in cols})
+    os.replace(tmp_gz, catalog_gz)
 
 
 def _build_cli() -> argparse.ArgumentParser:
@@ -434,8 +816,15 @@ def _build_cli() -> argparse.ArgumentParser:
     audit_p = sub.add_parser("audit", help="Audita artefactos MD4 en un directorio privado")
     audit_p.add_argument("--dir", required=True, type=Path, help="Directorio de artefactos MD4")
     audit_p.add_argument("--expected-dim", type=int, default=DEFAULT_SBERT_DIM)
+    audit_p.add_argument("--allow-custom-counts", action="store_true")
 
-    prep_p = sub.add_parser("prepare", help="Prepara artefactos compactos MD4 y genera manifest.json")
+    prep_priv = sub.add_parser(
+        "prepare-private",
+        help="Audita y prepara atómicamente los artefactos desde dataset/modelos/evidencias en HM_ARTIFACT_ROOT/md4",
+    )
+    prep_priv.add_argument("--dir", required=True, type=Path, help="Carpeta <HM_ARTIFACT_ROOT>/md4")
+
+    prep_p = sub.add_parser("prepare", help="Prepara artefactos compactos MD4 desde archivos explícitos")
     prep_p.add_argument("--catalog", required=True, type=Path)
     prep_p.add_argument("--embeddings", required=True, type=Path)
     prep_p.add_argument("--mapping", required=True, type=Path)
@@ -444,6 +833,7 @@ def _build_cli() -> argparse.ArgumentParser:
     prep_p.add_argument("--out", required=True, type=Path)
     prep_p.add_argument("--version", default="1.0.0")
     prep_p.add_argument("--expected-dim", type=int, default=DEFAULT_SBERT_DIM)
+    prep_p.add_argument("--allow-custom-counts", action="store_true")
     return parser
 
 
@@ -451,8 +841,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = _build_cli()
     args = parser.parse_args(argv)
     if args.command == "audit":
-        result = audit_md4_artifacts(args.dir, expected_dim=args.expected_dim)
+        inv = None if args.allow_custom_counts else PRODUCTION_INVARIANTS
+        result = audit_md4_artifacts(args.dir, invariants=inv, expected_dim=args.expected_dim)
+    elif args.command == "prepare-private":
+        result = prepare_from_private_layout(args.dir, invariants=PRODUCTION_INVARIANTS)
     else:
+        inv = None if args.allow_custom_counts else PRODUCTION_INVARIANTS
         result = prepare_md4_artifacts(
             catalog_source=args.catalog,
             embeddings_source=args.embeddings,
@@ -461,6 +855,7 @@ def main(argv: list[str] | None = None) -> int:
             eval_dict_source=args.eval_dict,
             output_dir=args.out,
             artifact_version=args.version,
+            invariants=inv,
             expected_dim=args.expected_dim,
         )
     print(
@@ -472,6 +867,7 @@ def main(argv: list[str] | None = None) -> int:
                 "product_type_count": result.product_type_count,
                 "color_coverage": result.color_coverage,
                 "description_coverage": result.description_coverage,
+                "alignment_verified": result.alignment_verified,
                 "has_verified_photos": result.has_verified_photos,
                 "artifact_version": result.artifact_version,
                 "sha256": result.sha256,
@@ -481,6 +877,41 @@ def main(argv: list[str] | None = None) -> int:
         )
     )
     return 0
+
+
+__all__ = [
+    "ARTICLE_ID_RE",
+    "CATALOG_FILENAMES",
+    "DEFAULT_SBERT_DIM",
+    "DEFAULT_SBERT_MODEL",
+    "EMBEDDINGS_FILENAME",
+    "EVAL_COUNTS_CSV_FILENAME",
+    "EVAL_CSV_FILENAME",
+    "EVAL_DICT_FILENAME",
+    "EVAL_STATUS_FILENAME",
+    "EVAL_SUMMARY_CSV_FILENAME",
+    "MANIFEST_FILENAME",
+    "MAPPING_FILENAME",
+    "MD4ArtifactConfigError",
+    "MD4ArtifactCorruptedError",
+    "MD4ArtifactMissingError",
+    "MD4ArtifactPaths",
+    "MD4AuditResult",
+    "MD4Invariants",
+    "PRODUCTION_INVARIANTS",
+    "PrivateSourcesLayout",
+    "audit_md4_artifacts",
+    "discover_private_sources",
+    "locate_md4_files",
+    "main",
+    "prepare_from_private_layout",
+    "prepare_md4_artifacts",
+    "resolve_md4_dir",
+    "safe_extract_zip",
+    "save_npy_f32",
+    "save_npy_i32",
+    "sha256_file",
+]
 
 
 if __name__ == "__main__":
