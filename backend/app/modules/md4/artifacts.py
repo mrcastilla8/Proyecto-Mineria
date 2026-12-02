@@ -600,6 +600,18 @@ def _iter_source_catalog(source_path: Path):
             yield row
 
 
+PARQUET_DIRECT_COLUMNS = (
+    "article_id",
+    "product_code",
+    "prod_name",
+    "product_type_name",
+    "product_group_name",
+)
+CATALOG_DERIVED_COLUMNS = (
+    "descripcion_normalizada",
+    "fila_texto_unico",
+)
+
 MANAGED_ARTIFACT_FILENAMES = (
     CATALOG_FILENAMES[0],
     CATALOG_FILENAMES[1],
@@ -614,33 +626,63 @@ MANAGED_ARTIFACT_FILENAMES = (
 )
 
 
-def verify_catalog_against_parquet(catalog_path: Path, parquet_path: Path) -> str:
+def verify_catalog_against_parquet(catalog_path: Path, parquet_path: Path) -> dict[str, Any]:
     """Comprueba offline correspondencia entre catálogo preparado y articles_preparado.parquet si pyarrow existe."""
     if importlib.util.find_spec("pyarrow") is None:
-        return "omitted_pyarrow_not_installed"
+        return {
+            "status": "omitted_pyarrow_not_installed",
+            "executed": False,
+            "compared_columns": [],
+            "comparable_columns_expected": list(PARQUET_DIRECT_COLUMNS),
+            "derived_catalog_columns": list(CATALOG_DERIVED_COLUMNS),
+            "rows_checked": 0,
+            "reason": (
+                "pyarrow no instalado en el entorno; se verificó únicamente SHA-256 de "
+                "articles_preparado.parquet contra entrada_y_entorno.json"
+            ),
+        }
 
     import pyarrow.parquet as pq  # type: ignore[import-not-found]
 
-    table = pq.read_table(parquet_path, columns=["article_id", "product_type_name"])
-    pq_ids = [_normalize_article_id(val) for val in table["article_id"].to_pylist()]
-    pq_types = [str(val or "").strip() for val in table["product_type_name"].to_pylist()]
-
-    cat_ids: list[str] = []
-    cat_types: list[str] = []
+    pq_cols = set(pq.read_schema(parquet_path).names)
     with _open_csv_text(catalog_path) as fh:
-        for row in csv.DictReader(fh):
-            cat_ids.append((row.get("article_id") or "").strip())
-            cat_types.append((row.get("product_type_name") or "").strip())
+        reader = csv.DictReader(fh)
+        cat_cols = set(reader.fieldnames or [])
+        comparable = [c for c in PARQUET_DIRECT_COLUMNS if c in pq_cols and c in cat_cols]
+        if "article_id" not in comparable or "product_type_name" not in comparable:
+            raise MD4ArtifactCorruptedError(
+                "Columnas mínimas article_id/product_type_name ausentes para contrastar Parquet y catálogo"
+            )
+        cat_rows = list(reader)
 
-    if len(cat_ids) != len(pq_ids):
+    table = pq.read_table(parquet_path, columns=comparable)
+    if len(cat_rows) != table.num_rows:
         raise MD4ArtifactCorruptedError(
-            f"Cantidad de artículos difiere entre catálogo ({len(cat_ids)}) y Parquet ({len(pq_ids)})"
+            f"Cantidad de artículos difiere entre catálogo ({len(cat_rows)}) y Parquet ({table.num_rows})"
         )
-    if cat_ids != pq_ids or cat_types != pq_types:
-        raise MD4ArtifactCorruptedError(
-            "Desalineación de article_id o product_type_name entre catalogo_indice y articles_preparado.parquet"
-        )
-    return "verified_exact_pyarrow"
+
+    for col in comparable:
+        pq_vals = table[col].to_pylist()
+        if col == "article_id":
+            pq_norm = [_normalize_article_id(v) for v in pq_vals]
+            cat_norm = [_normalize_article_id(row.get(col, "")) for row in cat_rows]
+        else:
+            pq_norm = [str(v or "").strip() for v in pq_vals]
+            cat_norm = [str(row.get(col) or "").strip() for row in cat_rows]
+        if cat_norm != pq_norm:
+            raise MD4ArtifactCorruptedError(
+                f"Desalineación en columna '{col}' entre catalogo_indice y articles_preparado.parquet"
+            )
+
+    return {
+        "status": "verified_exact_pyarrow",
+        "executed": True,
+        "compared_columns": comparable,
+        "comparable_columns_expected": list(PARQUET_DIRECT_COLUMNS),
+        "derived_catalog_columns": list(CATALOG_DERIVED_COLUMNS),
+        "rows_checked": len(cat_rows),
+        "reason": None,
+    }
 
 
 def _promote_staging_dir(
@@ -738,9 +780,17 @@ def prepare_from_private_layout(
                 raise MD4ArtifactMissingError(f"Archivo fuente requerido ausente: {req.name}")
             shutil.copy2(req, staging_dir / req.name)
 
-        parquet_status = "no_parquet_present"
+        parquet_crosscheck: dict[str, Any] = {
+            "status": "no_parquet_present",
+            "executed": False,
+            "compared_columns": [],
+            "comparable_columns_expected": list(PARQUET_DIRECT_COLUMNS),
+            "derived_catalog_columns": list(CATALOG_DERIVED_COLUMNS),
+            "rows_checked": 0,
+            "reason": "articles_preparado.parquet no presente en dataset/",
+        }
         if layout.articles_parquet is not None:
-            parquet_status = verify_catalog_against_parquet(
+            parquet_crosscheck = verify_catalog_against_parquet(
                 staging_dir / CATALOG_FILENAMES[0], layout.articles_parquet
             )
 
@@ -753,7 +803,7 @@ def prepare_from_private_layout(
         version = str(
             layout.source_manifests.get("modelos_generado_utc") or "md4-semana12-v1"
         )[:32]
-        source_manifests = {**layout.source_manifests, "parquet_crosscheck": parquet_status}
+        source_manifests = {**layout.source_manifests, "parquet_crosscheck": parquet_crosscheck["status"]}
         manifest_payload = {
             "module": "md4",
             "model": invariants.model_name if invariants else DEFAULT_SBERT_MODEL,
@@ -768,6 +818,7 @@ def prepare_from_private_layout(
             "alignment_verified": pre_audit.alignment_verified,
             "has_verified_photos": False,
             "source_manifests": source_manifests,
+            "parquet_crosscheck": parquet_crosscheck,
             "source_sha256": layout.source_sha256,
             "files": pre_audit.sha256,
         }
@@ -995,6 +1046,7 @@ def main(argv: list[str] | None = None) -> int:
 
 __all__ = [
     "ARTICLE_ID_RE",
+    "CATALOG_DERIVED_COLUMNS",
     "CATALOG_FILENAMES",
     "DEFAULT_SBERT_DIM",
     "DEFAULT_SBERT_MODEL",
@@ -1012,6 +1064,7 @@ __all__ = [
     "MD4ArtifactPaths",
     "MD4AuditResult",
     "MD4Invariants",
+    "PARQUET_DIRECT_COLUMNS",
     "PRODUCTION_INVARIANTS",
     "PrivateSourcesLayout",
     "audit_md4_artifacts",
