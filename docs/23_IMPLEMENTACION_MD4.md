@@ -15,18 +15,18 @@ El módulo MD4 opera de forma autónoma sobre la plataforma compartida sin modif
 ### Backend (`backend/app/modules/md4/`)
 
 - `npy_reader.py`: lectura y escritura segura de arreglos `.npy` con `allow_pickle=False`. Usa `numpy.load(..., mmap_mode="r")` cuando NumPy está disponible y un lector binario puro en biblioteca estándar (`array.array`, `struct`, `ast.literal_eval`) sobre `requests` compatibles con la plataforma actual.
-- `artifacts.py`: definición de invariantes de producción (`PRODUCTION_INVARIANTS`: `105,542` artículos, `43,779` textos únicos, `384` dimensiones, modelo `sentence-transformers/all-MiniLM-L6-v2`), descubrimiento y verificación de fuentes privadas (`discover_private_sources`), extracción ZIP segura anti *zip-slip* (`safe_extract_zip`), verificación estricta de `manifest.json` y hashes SHA-256, validación de alineación fila a fila (`fila_texto_unico` ↔ `articulo_a_texto_unico.npy`), y preparación atómica mediante directorio temporal y promoción segura (`prepare_from_private_layout` / `prepare_md4_artifacts`).
+- `artifacts.py`: definición de invariantes de producción (`PRODUCTION_INVARIANTS`: `105,542` artículos, `43,779` textos únicos, `384` dimensiones, modelo `sentence-transformers/all-MiniLM-L6-v2`), descubrimiento y verificación de fuentes privadas (`discover_private_sources`), extracción ZIP segura anti *zip-slip* (`safe_extract_zip`), verificación estricta de `manifest.json` (incluido `model` y hashes SHA-256), validación obligatoria de alineación fila a fila (`alignment_verified=True`: `fila_texto_unico` ↔ `articulo_a_texto_unico.npy`), comprobación offline opcional contra `articles_preparado.parquet` (`verify_catalog_against_parquet` con `pyarrow`), y publicación segura desde staging con respaldo previo y rollback ante fallos en Windows (`_promote_staging_dir`).
 - `catalog.py`: carga del catálogo (`catalogo_indice.csv.gz`) vinculando `text_idx` a cada `article_id` **antes** de ordenar lexicográficamente, búsqueda por `article_id`/nombre/tipo/descripción, filtro por `product_type_name` y paginación determinista. No consulta las 31.8M transacciones.
 - `engine.py`: `CosineSimilarityEngine` con almacenamiento plano compacto en `array('f')` (~64 MiB sin listas de objetos en respaldo stdlib, o matriz `float32` vectorizada con NumPy), producto `1 × U` (sin matriz `U × U`), exclusión del artículo origen y textos idénticos, expansión y orden determinista por `(-coseno_exacto, article_id_asc)` sin redondeo en el ranking, sin relleno artificial `< 5`.
-- `evaluation.py`: lectura verificada desde `md4_aporte_vs_jerarquia.csv`, `md4_aporte_vs_jerarquia_conteos.csv`, `md4_diccionario_metricas.json` y `md4_estado_semana12.json` (con compatibilidad para CSV sintéticos de prueba). Preserva `partition="no_aplica"` para evaluación estructural no supervisada y marca `provisional=True` en definiciones pendientes de ratificación.
-- `provider.py`: punto de entrada `provider` (`status()`, `artifacts()`, `async invoke(...)`) con invariantes estrictas de producción (`PRODUCTION_INVARIANTS`) y `require_manifest=True`, carga perezosa cacheada por `HM_ARTIFACT_ROOT` y errores sanitizados sin rutas locales.
+- `evaluation.py`: lectura verificada desde `md4_aporte_vs_jerarquia.csv`, `md4_aporte_vs_jerarquia_conteos.csv`, `md4_diccionario_metricas.json` y `md4_estado_semana12.json` (exige una única fila por modelo `SBERT`/`LSA`/`TFIDF`, denominador `D` consistente y coherencia exacta entre conteos `99/150`, `81/150`, `75/150` y proporciones). Preserva `partition="no_aplica"` y marca `provisional=True` solo en definiciones pendientes de ratificación.
+- `provider.py`: punto de entrada `provider` (`status()`, `artifacts()`, `async invoke(...)`) con invariantes estrictas de producción (`PRODUCTION_INVARIANTS`), `require_manifest=True`, ejecución de búsqueda y similitud en `ThreadPoolExecutor(max_workers=2)` para no bloquear el *event loop*, recuperación automática si se corrigen los artefactos sin cambiar `HM_ARTIFACT_ROOT` (reevaluando firma del directorio/`manifest.json`), y errores sanitizados sin rutas locales.
 
 ### Frontend (`frontend/src/features/md4/`)
 
-- `view.tsx`: vista integrada automáticamente en `/similitud`, con pestañas `Demostración` y `Evaluación`, buscador por nombre o `article_id` (10 dígitos), filtro por `product_type_name` sobre todo el catálogo con sugerencias (`<datalist>`), casos reales cargados, origen, hasta 5 vecinos, estados `loading`/`empty`/`error` y estado `unavailable` honesto ante `503`.
+- `view.tsx`: vista integrada automáticamente en `/similitud`, con pestañas `Demostración` y `Evaluación`, buscador por nombre o `article_id` (10 dígitos), filtro por `product_type_name` sobre todo el catálogo con sugerencias (`<datalist>`), protección frente a carreras y respuestas fuera de orden mediante `SimilarityRequestTracker` (cancelación por `AbortController` + verificación de `requestId` y `origin` al cambiar origen, filtrar o desmontar), estados `loading`/`empty`/`error` y estado `unavailable` honesto ante `503`.
 - `components/article-card.tsx`: tarjetas sobrias con placeholder neutro (`Sin foto`, sin fotografías inventadas ni precios ficticios), coseno formatado visualmente con `Tooltip` explicativo y criterios textuales compartidos.
-- `components/evaluation-panel.tsx`: tabla comparativa SBERT / LSA / TF-IDF con etiqueta `(provisional)` en métricas por ratificar, gráficos `ScientificChart` (ECharts) separados por unidad y partición, definiciones exactas y limitaciones.
-- `md4-helpers.ts`: funciones puras de formateo coseno, validación, explicación textual y agrupación de métricas.
+- `components/evaluation-panel.tsx`: tabla comparativa SBERT / LSA / TF-IDF con etiqueta `(provisional)` en métricas por ratificar, gráficos `ScientificChart` (ECharts) agrupados estrictamente por `(unit, partition, provisional)` sin mezclar procedencias, definiciones exactas y limitaciones.
+- `md4-helpers.ts`: `SimilarityRequestTracker`, funciones puras de formateo coseno, validación, explicación textual y agrupación de métricas.
 
 ---
 
@@ -89,7 +89,13 @@ Resultados observados en la auditoría real:
 5. **MD4-OBS-05 (Organización privada real):** `discover_private_sources` resuelve `dataset/`, `modelos/MD4/HM_MD4_Modelos_PRIVADO/` y `modelos/MD4/HM_MD4_Evidencias/` (con extracción ZIP segura si es necesario) sin obligar a renombrar archivos manualmente.
 6. **MD4-OBS-06 (Rigor de metadatos de evaluación):** `evaluation.py` consume directamente `md4_aporte_vs_jerarquia.csv`, `md4_aporte_vs_jerarquia_conteos.csv`, `md4_diccionario_metricas.json` y `md4_estado_semana12.json`; asigna `partition="no_aplica"` en lugar de asumir `"validacion"` y marca `provisional=True` únicamente en métricas declaradas `PROPUESTAS_PENDIENTES_RATIFICACION`.
 7. **MD4-OBS-07 (Dependencias y memoria):** preparación por copia binaria directa (`shutil.copy2`, sin `.tolist()` en memoria) y almacenamiento compacto en `array('f')` plano (~64 MiB) en respaldo stdlib con soporte automático NumPy (`mmap_mode="r"`). Ver sección 6 para la recomendación de `numpy`.
-8. **MD4-OBS-08 (Certificación científica y E2E reales):** añadida suite dedicada [test_md4_parity.py](file:///C:/Users/Gabriel/.gemini/antigravity/worktrees/Proyecto-Mineria/md4_similitud_semantica/backend/tests/test_md4_parity.py) y recorrido real sin mocks en [md4.spec.ts](file:///C:/Users/Gabriel/.gemini/antigravity/worktrees/Proyecto-Mineria/md4_similitud_semantica/frontend/e2e/md4.spec.ts).
+8. **MD4-OBS-08 (Certificación científica y E2E reales):** añadida suite dedicada [backend/tests/test_md4_parity.py](../backend/tests/test_md4_parity.py) y recorrido real sin mocks en [frontend/e2e/md4.spec.ts](../frontend/e2e/md4.spec.ts).
+
+### Límites de atomicidad en publicación y recuperación del servicio
+
+- **Límites en Windows/NTFS:** el sistema de archivos no ofrece transacciones multiarchivo nativas. `_promote_staging_dir` mitiga generaciones mezcladas respaldando previamente los archivos existentes en `.prepare_backup_<pid>`, promoviendo los nuevos con `manifest.json` estrictamente al final y ejecutando rollback completo ante `PermissionError` o archivos bloqueados. Ante un corte abrupto de energía durante el rollback, debe reejecutarse `prepare-private` antes de iniciar el backend.
+- **Recuperación sin cambiar `HM_ARTIFACT_ROOT`:** si el módulo arrancó en estado `unavailable` (`503`) por artefactos ausentes o corruptos y luego se corrigen en la misma ruta `HM_ARTIFACT_ROOT`, `MD4Provider` detecta automáticamente la creación o actualización de `manifest.json` (`st_mtime_ns`) y recarga el estado en la siguiente consulta (aunque en producción se recomienda reiniciar el proceso tras regenerar artefactos).
+- **Nota de coordinación para `scripts/check-privacy.py` y `backend/app/core/routes.py`:** `check-privacy.py` inspecciona extensiones, archivos >2 MB, binarios y tokens, pero actualmente no alerta sobre rutas absolutas del equipo local ni esquemas `file:` en archivos de documentación; y `routes.py` invoca `provider.status()` de forma síncrona antes de `await provider.invoke(...)`. Ambos puntos corresponden al núcleo compartido mantenido por Castilla.
 
 ---
 
@@ -123,11 +129,11 @@ Mediciones locales sobre el entorno compartido actual (`.venv` con dependencias 
 | Preparación atómica (`prepare-private`) | **5,955.02 ms** | Auditoría completa + manifest + promoción atómica |
 | Arranque de servicios (`uvicorn` + `next start`) | **6,131.32 ms** | Incluye carga inicial vía `health` |
 | Primera carga en frío de MD4 (`provider.status()`) | **3,731.49 ms** | 105,542 artículos + 43,779×384 vectores + evaluación |
-| `GET /api/v1/md4/articulos` (20 muestras) | **p50: 43.03 ms · p95: 58.98 ms** | Búsqueda en catálogo real (105,542 filas) |
-| `POST /api/v1/md4/similares` (20 muestras, stdlib) | **p50: 2,355.37 ms · p95: 2,483.91 ms** | Producto `1 × 43,779 × 384` en Python estándar |
-| `GET /api/v1/md4/evaluacion` (20 muestras) | **p50: 4.20 ms · p95: 4.96 ms** | Respuesta cacheada desde evidencias reales |
-| RAM Backend (3 procesos del árbol) | **250.50 MiB WS · 226.35 MiB private** | Con catálogo completo y 43,779×384 embeddings cargados |
-| RAM Frontend (2 procesos del árbol) | **91.27 MiB WS · 91.63 MiB private** | Build de producción Next.js |
+| `GET /api/v1/md4/articulos` (20 muestras) | **p50: 40.60 ms · p95: 50.80 ms** | Búsqueda en catálogo real (105,542 filas) |
+| `POST /api/v1/md4/similares` (20 muestras, stdlib + executor) | **p50: 2,004.76 ms · p95: 2,097.17 ms** | Producto `1 × 43,779 × 384` sin bloquear event loop |
+| `GET /api/v1/md4/evaluacion` (20 muestras) | **p50: 4.67 ms · p95: 5.14 ms** | Respuesta cacheada desde evidencias reales |
+| RAM Backend (3 procesos del árbol) | **251.11 MiB WS · 226.10 MiB private** | Con catálogo completo y 43,779×384 embeddings cargados |
+| RAM Frontend (2 procesos del árbol) | **105.28 MiB WS · 106.18 MiB private** | Build de producción Next.js |
 
 ### Recomendación de dependencia compartida para Castilla
 
