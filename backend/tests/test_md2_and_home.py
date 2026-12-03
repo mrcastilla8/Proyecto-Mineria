@@ -152,13 +152,12 @@ def test_md2_filtering_sorting_limit_and_validation(isolated_artifacts: Path):
         ).json()["data"]
         assert by_sup[0]["consequent"] == ["Dress"]
 
-        assert (
-            client.post(
-                "/api/v1/md2/reglas/buscar",
-                json={"categories": ["CategoriaInexistente"], "sort_by": "lift", "limit": 5},
-            ).status_code
-            == 422
+        unknown_resp = client.post(
+            "/api/v1/md2/reglas/buscar",
+            json={"categories": ["CategoriaInexistenteSecreta"], "sort_by": "lift", "limit": 5},
         )
+        assert unknown_resp.status_code == 422
+        assert "CategoriaInexistenteSecreta" not in unknown_resp.text
         assert (
             client.post(
                 "/api/v1/md2/reglas/buscar",
@@ -189,6 +188,69 @@ def test_corrupted_artifacts_mark_modules_unavailable(isolated_artifacts: Path):
         assert health["modules"]["md2"]["available"] is False
         assert client.get("/api/v1/md2/categorias").status_code == 503
         assert client.get("/api/v1/dashboard/resumen").status_code == 503
+
+
+@pytest.mark.parametrize(
+    ("rel_path", "content"),
+    [
+        (
+            "md2/modelos/contrato_cestas.json",
+            json.dumps(
+                {
+                    "vocabulario": ["Swimsuit", "Swimsuit", "Bikini top", "Dress"],
+                    "n_cestas": 1000,
+                    "n_reglas": 3,
+                    "n_itemsets": 5,
+                }
+            ),
+        ),
+        (
+            "md2/modelos/itemsets_frecuentes.csv",
+            "items,longitud,support\nSwimsuit,1,0.05\n",
+        ),
+        (
+            "md2/modelos/reglas_desarrollo.csv",
+            "ant,cons,support,confidence,lift,count_xy\n"
+            "Swimsuit|Swimwear bottom,Bikini top,0.00485,0.8684,13.58,40\n"
+            "Swimsuit|Swimwear bottom,Bikini top,0.00485,0.8684,13.58,40\n"
+            "Swimsuit,Dress,0.00800,0.3500,1.80,80\n",
+        ),
+        (
+            "md2/modelos/reglas_desarrollo.csv",
+            "ant,cons,support,confidence,lift,count_xy\n"
+            "Swimsuit|Swimwear bottom,Bikini top,nan,0.8684,13.58,40\n"
+            "Swimsuit,Dress,0.00800,0.3500,1.80,80\n"
+            "Swimsuit,Bikini top,0.00200,0.9200,5.10,20\n",
+        ),
+        (
+            "md2/md2_reglas_congeladas_test.csv",
+            "ant,cons,confianza_test,lift_test,estado\n"
+            "Dress,Swimsuit,0.2500,1.4000,PERSISTENTE\n"
+            "Swimsuit|Swimwear bottom,Bikini top,0.8346,12.8639,PERSISTENTE\n",
+        ),
+        (
+            "md2/md2_reglas_congeladas_test.csv",
+            "ant,cons,n_XY,confianza_test,lift_test,estado\n"
+            "Dress,Swimsuit,15,0.2500,1.4000,PERSISTENTE\n"
+            "Swimsuit,Dress,10,0.3000,1.2000,PERSISTENTE\n",
+        ),
+        (
+            "md2/md2_estabilidad_remuestreos.csv",
+            "seed,estado,jaccard20_vs_base,jaccard50_vs_base\n42,FAIL,0.8,0.9\n",
+        ),
+        (
+            "md2/md2_comparacion_algoritmos.csv",
+            "algoritmo,itemsets,wall_s,rss_bytes\napriori,5,1.5,1000\n",
+        ),
+    ],
+)
+def test_md2_integrity_failures_return_503_never_500(isolated_artifacts: Path, rel_path: str, content: str):
+    (isolated_artifacts / rel_path).write_text(content, encoding="utf-8")
+    with TestClient(app) as client:
+        health = client.get("/api/v1/health").json()
+        assert health["modules"]["md2"]["available"] is False
+        assert client.get("/api/v1/md2/evaluacion").status_code == 503
+        assert client.get("/api/v1/md2/categorias").status_code == 503
 
 
 @pytest.mark.skipif(
