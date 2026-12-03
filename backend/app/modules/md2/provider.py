@@ -205,11 +205,36 @@ class MD2Provider:
             raise ValueError(
                 f"Reglas congeladas en test ({len(frozen_test_rules)}) difieren de resumen ({expected_frozen})"
             )
+        seen_frozen: set[tuple[frozenset[str], str]] = set()
         for row in frozen_test_rules:
             t_ant = [part.strip() for part in row["ant"].split("|") if part.strip()]
             t_cons = [part.strip() for part in row["cons"].split("|") if part.strip()]
+            if not (1 <= len(t_ant) <= 2) or len(t_cons) != 1:
+                raise ValueError("Cardinalidad inválida en regla congelada de test")
+            if len(set(t_ant)) != len(t_ant):
+                raise ValueError("Antecedente duplicado en regla congelada de test")
             if any(cat not in vocab_set for cat in (*t_ant, *t_cons)):
-                raise ValueError(f"Categoría fuera de vocabulario en test MD2: ant={t_ant}, cons={t_cons}")
+                raise ValueError("Categoría fuera de vocabulario en test MD2")
+            if set(t_ant) & set(t_cons):
+                raise ValueError("Antecedente y consecuente se solapan en test MD2")
+            frozen_key = (frozenset(t_ant), t_cons[0])
+            if frozen_key in seen_frozen:
+                raise ValueError("Regla duplicada en md2_reglas_congeladas_test.csv")
+            seen_frozen.add(frozen_key)
+            n_xy = int(row["n_XY"])
+            conf_t = float(row["confianza_test"])
+            lift_t = float(row["lift_test"])
+            estado = row["estado"].strip()
+            if (
+                n_xy < 0
+                or not math.isfinite(conf_t)
+                or not (0.0 <= conf_t <= 1.0)
+                or not math.isfinite(lift_t)
+                or lift_t <= 0.0
+                or estado not in {"PERSISTENTE", "NO_PERSISTENTE"}
+                or (estado == "PERSISTENTE" and n_xy <= 0)
+            ):
+                raise ValueError("Campos científicos inválidos en regla congelada de test")
         resamples_path = base / "md2_estabilidad_remuestreos.csv"
         resamples = _read_csv(resamples_path)
         resample_ok = [row for row in resamples if row.get("estado") == "OK"]
@@ -267,8 +292,7 @@ class MD2Provider:
         persistent_count = sum(
             1
             for row in frozen_test_rules
-            if row.get("estado") == "PERSISTENTE"
-            and ("n_XY" not in row or int(row["n_XY"]) > 0)
+            if row["estado"].strip() == "PERSISTENTE" and int(row["n_XY"]) > 0
         )
 
         dev_rules_meta = c.Metadata(
