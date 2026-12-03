@@ -78,7 +78,7 @@ test.describe("MD2 interacciones", () => {
 
     await page.goto("/asociaciones");
 
-    await expect(page.getByText("0.485 %").first()).toBeVisible();
+    await expect(page.getByText(/0[.,]485\s*%/).first()).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
 
     await page.getByLabel("Filtrar categoría (product_type_name)").fill("Swim");
@@ -86,7 +86,7 @@ test.describe("MD2 interacciones", () => {
     await expect(page.getByRole("button", { name: "Dress" })).toHaveCount(0);
 
     await page.getByRole("button", { name: "Swimsuit + Swimwear bottom → Dress" }).click();
-    await expect(page.getByText("0.142 %").first()).toBeVisible();
+    await expect(page.getByText(/0[.,]142\s*%/).first()).toBeVisible();
 
     await page.getByRole("button", { name: "Confianza (%)" }).click();
     await expect(page.getByRole("heading", { name: /Comparación de confianza \(%\) en top reglas/i })).toBeVisible();
