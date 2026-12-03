@@ -79,11 +79,13 @@ class MD2Bundle:
     test_summary: dict[str, Any]
     frozen_test_rules: tuple[dict[str, str], ...]
     resamples: tuple[dict[str, str], ...]
+    sensitivity: tuple[dict[str, str], ...]
     algorithms: tuple[dict[str, str], ...]
     dev_rules_meta: c.Metadata
     dev_vocab_meta: c.Metadata
     test_meta: c.Metadata
     stability_meta: c.Metadata
+    sensitivity_meta: c.Metadata
     algo_meta: c.Metadata
 
 
@@ -157,6 +159,10 @@ class MD2Provider:
                 raise ValueError(f"Categoría fuera de vocabulario en test MD2: ant={t_ant}, cons={t_cons}")
         resamples_path = base / "md2_estabilidad_remuestreos.csv"
         resamples = tuple(_read_csv(resamples_path))
+        sensitivity_path = base / "md2_sensibilidad_umbrales.csv"
+        sensitivity = tuple(_read_csv(sensitivity_path))
+        if not sensitivity:
+            raise ValueError("md2_sensibilidad_umbrales.csv está vacío")
         algo_path = base / "md2_comparacion_algoritmos.csv"
         algorithms = tuple(_read_csv(algo_path))
 
@@ -216,6 +222,19 @@ class MD2Provider:
             limitations=MD2_LIMITATIONS,
             provisional=False,
         )
+        sensitivity_meta = c.Metadata(
+            model="Sensibilidad de umbrales MD2",
+            artifact_version="md2-v1",
+            source="md2_sensibilidad_umbrales.csv (HM_MD2_Evidencias)",
+            sha256=_sha256(sensitivity_path),
+            unit="reglas",
+            period_start=DEV_PERIOD_START,
+            period_end=DEV_PERIOD_END,
+            partition="desarrollo",
+            sample_size=n_baskets_dev,
+            limitations=MD2_LIMITATIONS,
+            provisional=False,
+        )
         algo_meta = c.Metadata(
             model="Comparación Apriori vs FP-Growth",
             artifact_version="md2-v1",
@@ -240,11 +259,13 @@ class MD2Provider:
             test_summary=test_summary,
             frozen_test_rules=frozen_test_rules,
             resamples=resamples,
+            sensitivity=sensitivity,
             algorithms=algorithms,
             dev_rules_meta=dev_rules_meta,
             dev_vocab_meta=dev_vocab_meta,
             test_meta=test_meta,
             stability_meta=stability_meta,
+            sensitivity_meta=sensitivity_meta,
             algo_meta=algo_meta,
         )
         self._cache_key = cache_key
@@ -265,6 +286,7 @@ class MD2Provider:
             bundle.dev_rules_meta,
             bundle.test_meta,
             bundle.stability_meta,
+            bundle.sensitivity_meta,
             bundle.algo_meta,
         ]
 
@@ -316,7 +338,12 @@ class MD2Provider:
 
     def _evaluation(self) -> c.Scientific[c.Evaluation]:
         bundle = self._load()
-        persistent_count = sum(1 for row in bundle.frozen_test_rules if row.get("estado") == "PERSISTENTE")
+        persistent_count = sum(
+            1
+            for row in bundle.frozen_test_rules
+            if row.get("estado") == "PERSISTENTE"
+            and ("n_XY" not in row or int(row["n_XY"]) > 0)
+        )
         total_frozen = len(bundle.frozen_test_rules)
         lead_test = self._find_frozen_rule(
             bundle, {"Swimsuit", "Swimwear bottom"}, {"Bikini top"}
@@ -384,6 +411,15 @@ class MD2Provider:
                 value=algo_times["fpgrowth"],
                 metadata=bundle.algo_meta,
             ),
+            *[
+                c.Metric(
+                    name=f"Sensibilidad {row['familia']}={row['valor']} (reglas)",
+                    value=float(row["n_reglas"]),
+                    metadata=bundle.sensitivity_meta,
+                )
+                for row in bundle.sensitivity
+                if row.get("estado") == "OK"
+            ],
         ]
 
         notes = [
