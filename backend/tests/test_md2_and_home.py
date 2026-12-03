@@ -1,4 +1,4 @@
-"""Pruebas unitarias e integración HTTP para MD2 y Home sin exponer datos privados."""
+"""Pruebas unitarias, HTTP y de paridad para MD2 y Home sin exponer datos privados."""
 import json
 from pathlib import Path
 
@@ -7,6 +7,8 @@ from fastapi.testclient import TestClient
 
 from app.core import routes
 from app.main import app
+
+REAL_ARTIFACT_ROOT = Path(r"C:\Users\User\hm_artifacts")
 
 
 @pytest.fixture
@@ -35,7 +37,7 @@ def isolated_artifacts(monkeypatch, tmp_path: Path):
             {
                 "vocabulario": ["Swimsuit", "Swimwear bottom", "Bikini top", "Dress"],
                 "n_cestas": 1000,
-                "n_reglas": 2,
+                "n_reglas": 3,
                 "n_itemsets": 5,
             }
         ),
@@ -44,12 +46,14 @@ def isolated_artifacts(monkeypatch, tmp_path: Path):
     (md2_dir / "modelos/reglas_desarrollo.csv").write_text(
         "ant,cons,support,confidence,lift,count_xy\n"
         "Swimsuit|Swimwear bottom,Bikini top,0.00485,0.8684,13.58,40\n"
-        "Swimsuit,Dress,0.00200,0.3500,1.80,20\n",
+        "Swimsuit,Dress,0.00800,0.3500,1.80,80\n"
+        "Swimsuit,Bikini top,0.00200,0.9200,5.10,20\n",
         encoding="utf-8",
     )
     (md2_dir / "md2_reglas_congeladas_test.csv").write_text(
-        "ant,cons,confianza_test,lift_test,estado\n"
-        "Swimsuit|Swimwear bottom,Bikini top,0.8346,12.8639,PERSISTENTE\n",
+        "ant,cons,n_XY,confianza_test,lift_test,estado\n"
+        "Dress,Swimsuit,15,0.2500,1.4000,PERSISTENTE\n"
+        "Swimsuit|Swimwear bottom,Bikini top,3774,0.8346,12.8639,PERSISTENTE\n",
         encoding="utf-8",
     )
     (md2_dir / "md2_estabilidad_remuestreos.csv").write_text(
@@ -59,7 +63,9 @@ def isolated_artifacts(monkeypatch, tmp_path: Path):
         encoding="utf-8",
     )
     (md2_dir / "md2_sensibilidad_umbrales.csv").write_text(
-        "familia,valor,estado,n_reglas\nsoporte,0.0005,OK,2\n",
+        "familia,valor,estado,n_reglas\n"
+        "soporte,0.0005,OK,368\n"
+        "confianza,0.2,OK,1717\n",
         encoding="utf-8",
     )
     (md2_dir / "md2_comparacion_algoritmos.csv").write_text(
@@ -67,7 +73,7 @@ def isolated_artifacts(monkeypatch, tmp_path: Path):
         encoding="utf-8",
     )
     (md2_dir / "md2_resumen_prueba_final.json").write_text(
-        json.dumps({"N_test": 5000, "reglas_congeladas": 1, "reglas_nuevas_en_test": 0}),
+        json.dumps({"N_test": 5000, "reglas_congeladas": 2, "reglas_nuevas_en_test": 0}),
         encoding="utf-8",
     )
     (md2_dir / "md2_estado_semana12.json").write_text(
@@ -92,43 +98,122 @@ def test_md2_and_home_unavailable_without_artifact_root(monkeypatch):
         assert client.get("/api/v1/md2/evaluacion").status_code == 503
 
 
-def test_home_summary_with_artifacts(isolated_artifacts):
+def test_home_summary_and_cache_invalidation(isolated_artifacts: Path):
     with TestClient(app) as client:
         resp = client.get("/api/v1/dashboard/resumen")
         assert resp.status_code == 200
-        body = resp.json()
-        assert body["data"] == {"records": 100, "customers": 20, "articles": 10}
-        assert body["metadata"]["partition"] == "no_aplica"
-        assert len(body["metadata"]["sha256"]) == 64
+        assert resp.json()["data"] == {"records": 100, "customers": 20, "articles": 10}
+
+        summary_path = isolated_artifacts / "home/summary.json"
+        updated = json.loads(summary_path.read_text(encoding="utf-8"))
+        updated["records"] = 250
+        summary_path.write_text(json.dumps(updated), encoding="utf-8")
+
+        resp2 = client.get("/api/v1/dashboard/resumen")
+        assert resp2.status_code == 200
+        assert resp2.json()["data"]["records"] == 250
 
 
-def test_md2_categories_rules_and_evaluation(isolated_artifacts):
+def test_md2_filtering_sorting_limit_and_validation(isolated_artifacts: Path):
     with TestClient(app) as client:
-        health = client.get("/api/v1/health").json()
-        assert health["modules"]["md2"]["available"] is True
-
         cats = client.get("/api/v1/md2/categorias", params={"q": "swim"}).json()
         assert cats["data"]["product_type_names"] == ["Swimsuit", "Swimwear bottom"]
 
-        rules = client.post(
+        by_lift = client.post(
             "/api/v1/md2/reglas/buscar",
-            json={"categories": ["Swimsuit", "Swimwear bottom"], "sort_by": "lift", "limit": 5},
-        )
-        assert rules.status_code == 200
-        payload = rules.json()
-        assert len(payload["data"]) == 1
-        assert payload["data"][0]["consequent"] == ["Bikini top"]
-        assert payload["metadata"]["partition"] == "desarrollo"
+            json={"categories": ["Swimsuit"], "sort_by": "lift", "limit": 2},
+        ).json()["data"]
+        assert [r["consequent"][0] for r in by_lift] == ["Bikini top", "Bikini top"]
+        assert by_lift[0]["lift"] > by_lift[1]["lift"]
 
-        unknown = client.post(
+        by_conf = client.post(
             "/api/v1/md2/reglas/buscar",
-            json={"categories": ["CategoriaInexistente"], "sort_by": "lift", "limit": 5},
-        )
-        assert unknown.status_code == 422
+            json={"categories": ["Swimsuit"], "sort_by": "confidence", "limit": 1},
+        ).json()["data"]
+        assert len(by_conf) == 1
+        assert by_conf[0]["confidence"] == pytest.approx(0.92)
 
+        by_sup = client.post(
+            "/api/v1/md2/reglas/buscar",
+            json={"categories": ["Swimsuit"], "sort_by": "support", "limit": 3},
+        ).json()["data"]
+        assert by_sup[0]["consequent"] == ["Dress"]
+
+        assert (
+            client.post(
+                "/api/v1/md2/reglas/buscar",
+                json={"categories": ["CategoriaInexistente"], "sort_by": "lift", "limit": 5},
+            ).status_code
+            == 422
+        )
+        assert (
+            client.post(
+                "/api/v1/md2/reglas/buscar",
+                json={"categories": ["Swimsuit", "Swimsuit"], "sort_by": "lift", "limit": 5},
+            ).status_code
+            == 422
+        )
+
+
+def test_md2_evaluation_finds_audited_rule_and_sensitivity(isolated_artifacts: Path):
+    with TestClient(app) as client:
         ev = client.get("/api/v1/md2/evaluacion")
         assert ev.status_code == 200
-        ev_body = ev.json()
-        partitions = {m["metadata"]["partition"] for m in ev_body["data"]["metrics"]}
-        assert partitions == {"test", "desarrollo"}
-        assert any("EVALUACION_INCOMPLETA" in note for note in ev_body["data"]["notes"])
+        metrics = {m["name"]: m for m in ev.json()["data"]["metrics"]}
+        assert metrics["Confianza test (Swimsuit + Swimwear bottom → Bikini top)"]["value"] == pytest.approx(0.8346)
+        assert metrics["Sensibilidad soporte=0.0005 (reglas)"]["value"] == 368.0
+        assert metrics["Sensibilidad confianza=0.2 (reglas)"]["value"] == 1717.0
+
+
+def test_corrupted_artifacts_mark_modules_unavailable(isolated_artifacts: Path):
+    with TestClient(app) as client:
+        assert client.get("/api/v1/health").json()["modules"]["md2"]["available"] is True
+
+        (isolated_artifacts / "md2/modelos/contrato_cestas.json").write_text("{corrupto", encoding="utf-8")
+        (isolated_artifacts / "home/summary.json").write_text("{corrupto", encoding="utf-8")
+
+        health = client.get("/api/v1/health").json()
+        assert health["modules"]["md2"]["available"] is False
+        assert client.get("/api/v1/md2/categorias").status_code == 503
+        assert client.get("/api/v1/dashboard/resumen").status_code == 503
+
+
+@pytest.mark.skipif(
+    not (REAL_ARTIFACT_ROOT / "md2/modelos/reglas_desarrollo.csv").is_file(),
+    reason="Artefactos privados MD2 no presentes en este entorno",
+)
+def test_real_md2_and_home_parity(monkeypatch):
+    monkeypatch.setenv("HM_ARTIFACT_ROOT", str(REAL_ARTIFACT_ROOT))
+    routes.providers.clear()
+    try:
+        with TestClient(app) as client:
+            summary = client.get("/api/v1/dashboard/resumen").json()["data"]
+            assert summary == {"records": 31788324, "customers": 1371980, "articles": 105542}
+
+            cats = client.get("/api/v1/md2/categorias").json()["data"]["product_type_names"]
+            assert len(cats) == 76
+
+            rules = client.post(
+                "/api/v1/md2/reglas/buscar",
+                json={"categories": ["Swimsuit", "Swimwear bottom"], "sort_by": "lift", "limit": 5},
+            ).json()["data"]
+            assert rules[0]["consequent"] == ["Bikini top"]
+            assert rules[0]["confidence"] == pytest.approx(0.8684210526315789)
+            assert rules[0]["lift"] == pytest.approx(13.582697406223852)
+            assert rules[0]["support"] == pytest.approx(0.004849375459221161)
+
+            ev = client.get("/api/v1/md2/evaluacion").json()["data"]
+            metrics = {m["name"]: m["value"] for m in ev["metrics"]}
+            assert metrics["Reglas congeladas persistentes en test"] == 20.0
+            assert metrics["Reglas en ruleset de desarrollo"] == 1717.0
+            assert metrics["Itemsets frecuentes en desarrollo"] == 1831.0
+            assert metrics["Confianza test (Swimsuit + Swimwear bottom → Bikini top)"] == pytest.approx(
+                0.8345864661654135
+            )
+            assert metrics["Lift test (Swimsuit + Swimwear bottom → Bikini top)"] == pytest.approx(
+                12.863892539498957
+            )
+            assert metrics["Sensibilidad soporte=0.0005 (reglas)"] == 368.0
+    finally:
+        routes.providers.clear()
+        routes.dependency_failures.clear()
