@@ -18,6 +18,31 @@ type SortBy = "lift" | "confidence" | "support";
 
 const DEFAULT_CATEGORIES = ["Swimsuit", "Swimwear bottom"];
 
+function formatSupportPercent(value: number): string {
+  return new Intl.NumberFormat("es-PE", {
+    style: "percent",
+    minimumFractionDigits: 3,
+    maximumFractionDigits: 3,
+  }).format(value);
+}
+
+const CHART_METRIC_CONFIG: Record<
+  SortBy,
+  { label: string; unit: string; extract: (r: Rule) => number }
+> = {
+  lift: { label: "Lift (fuerza relativa)", unit: "lift", extract: (r) => r.lift },
+  confidence: {
+    label: "Confianza (%)",
+    unit: "% confianza",
+    extract: (r) => Number((r.confidence * 100).toFixed(2)),
+  },
+  support: {
+    label: "Soporte (%)",
+    unit: "% soporte",
+    extract: (r) => Number((r.support * 100).toFixed(3)),
+  },
+};
+
 export default function MD2View() {
   const loadCategories = useCallback((signal: AbortSignal) => api.md2.categories("", { signal }), []);
   const loadEvaluation = useCallback((signal: AbortSignal) => api.md2.evaluation({ signal }), []);
@@ -32,6 +57,7 @@ export default function MD2View() {
     categories: DEFAULT_CATEGORIES,
     sortBy: "lift",
   });
+  const [chartMetric, setChartMetric] = useState<SortBy>("lift");
   const [activeRuleIndex, setActiveRuleIndex] = useState(0);
 
   const loadRules = useCallback(
@@ -229,7 +255,7 @@ export default function MD2View() {
                     </div>
                     <div>
                       <p className="text-xs text-muted uppercase tracking-wider">Soporte</p>
-                      <p className="metric-value">{number(activeRule.support, 5)}</p>
+                      <p className="metric-value">{formatSupportPercent(activeRule.support)}</p>
                     </div>
                   </div>
 
@@ -272,7 +298,7 @@ export default function MD2View() {
                               </td>
                               <td>{percentage(rule.confidence)}</td>
                               <td>{number(rule.lift, 2)}</td>
-                              <td>{number(rule.support, 5)}</td>
+                              <td>{formatSupportPercent(rule.support)}</td>
                             </tr>
                           );
                         })}
@@ -282,16 +308,36 @@ export default function MD2View() {
                   <Provenance metadata={rulesState.data.metadata} />
                 </Panel>
 
-                <ScientificChart
-                  title="Comparación de lift y confianza en top reglas"
-                  kind="bar"
-                  labels={rules.map((r) => `${r.antecedent.join(" + ")} → ${r.consequent.join(" + ")}`)}
-                  series={[
-                    { name: "Lift", values: rules.map((r) => r.lift) },
-                    { name: "Confianza (%)", values: rules.map((r) => Number((r.confidence * 100).toFixed(2))) },
-                  ]}
-                  metadata={rulesState.data.metadata}
-                />
+                <Panel title="Magnitud visualizada en gráfico (eje único)">
+                  <div className="flex flex-wrap gap-2 mb-4" role="group" aria-label="Seleccionar métrica del gráfico">
+                    {(["lift", "confidence", "support"] as const).map((metricKey) => (
+                      <Button
+                        key={metricKey}
+                        type="button"
+                        variant={chartMetric === metricKey ? "default" : "outline"}
+                        aria-pressed={chartMetric === metricKey}
+                        onClick={() => setChartMetric(metricKey)}
+                      >
+                        {CHART_METRIC_CONFIG[metricKey].label}
+                      </Button>
+                    ))}
+                  </div>
+                  <ScientificChart
+                    title={`Comparación de ${CHART_METRIC_CONFIG[chartMetric].label.toLowerCase()} en top reglas`}
+                    kind="bar"
+                    labels={rules.map((r) => `${r.antecedent.join(" + ")} → ${r.consequent.join(" + ")}`)}
+                    series={[
+                      {
+                        name: CHART_METRIC_CONFIG[chartMetric].label,
+                        values: rules.map(CHART_METRIC_CONFIG[chartMetric].extract),
+                      },
+                    ]}
+                    metadata={{
+                      ...rulesState.data.metadata,
+                      unit: CHART_METRIC_CONFIG[chartMetric].unit,
+                    }}
+                  />
+                </Panel>
               </>
             )}
           </div>
