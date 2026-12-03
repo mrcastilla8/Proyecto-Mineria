@@ -43,6 +43,15 @@ def isolated_artifacts(monkeypatch, tmp_path: Path):
         ),
         encoding="utf-8",
     )
+    (md2_dir / "modelos/itemsets_frecuentes.csv").write_text(
+        "items,longitud,support\n"
+        "Swimsuit,1,0.05\n"
+        "Swimwear bottom,1,0.04\n"
+        "Bikini top,1,0.06\n"
+        "Dress,1,0.08\n"
+        "Swimsuit|Swimwear bottom,2,0.005\n",
+        encoding="utf-8",
+    )
     (md2_dir / "modelos/reglas_desarrollo.csv").write_text(
         "ant,cons,support,confidence,lift,count_xy\n"
         "Swimsuit|Swimwear bottom,Bikini top,0.00485,0.8684,13.58,40\n"

@@ -20,6 +20,7 @@ from app.core.settings import module_path
 
 REQUIRED_FILES = (
     "modelos/contrato_cestas.json",
+    "modelos/itemsets_frecuentes.csv",
     "modelos/reglas_desarrollo.csv",
     "md2_reglas_congeladas_test.csv",
     "md2_estabilidad_remuestreos.csv",
@@ -76,11 +77,17 @@ class MD2Bundle:
     n_baskets_dev: int
     n_rules_dev: int
     n_itemsets_dev: int
-    test_summary: dict[str, Any]
-    frozen_test_rules: tuple[dict[str, str], ...]
-    resamples: tuple[dict[str, str], ...]
-    sensitivity: tuple[dict[str, str], ...]
-    algorithms: tuple[dict[str, str], ...]
+    n_test: int
+    new_rules_test: int
+    total_frozen_test: int
+    persistent_count: int
+    lead_test_confidence: float
+    lead_test_lift: float
+    j20_mean: float
+    j50_mean: float
+    apriori_time: float
+    fpgrowth_time: float
+    sensitivity_metrics: tuple[tuple[str, str, float], ...]
     dev_rules_meta: c.Metadata
     dev_vocab_meta: c.Metadata
     test_meta: c.Metadata
@@ -131,26 +138,49 @@ class MD2Provider:
 
         contract_path = base / "modelos/contrato_cestas.json"
         contract = json.loads(contract_path.read_text(encoding="utf-8"))
-        vocab = tuple(sorted(str(item) for item in contract["vocabulario"]))
-        if not vocab:
+        raw_vocab = [str(item) for item in contract["vocabulario"]]
+        if not raw_vocab:
             raise ValueError("El vocabulario de contrato_cestas.json está vacío")
+        if len(set(raw_vocab)) != len(raw_vocab):
+            raise ValueError("El vocabulario de contrato_cestas.json contiene duplicados")
+        vocab = tuple(sorted(raw_vocab))
         vocab_set = frozenset(vocab)
 
+        itemsets_path = base / "modelos/itemsets_frecuentes.csv"
+        itemsets_rows = _read_csv(itemsets_path)
+        n_itemsets_dev = int(contract["n_itemsets"])
+        if len(itemsets_rows) != n_itemsets_dev:
+            raise ValueError(
+                f"Cantidad de itemsets ({len(itemsets_rows)}) no coincide con n_itemsets ({n_itemsets_dev})"
+            )
+
         indexed_rules: list[IndexedRule] = []
+        seen_rules: set[tuple[frozenset[str], str]] = set()
         for row in _read_csv(rules_path):
             ant = [part.strip() for part in row["ant"].split("|") if part.strip()]
             cons = [part.strip() for part in row["cons"].split("|") if part.strip()]
             if not (1 <= len(ant) <= 2) or len(cons) != 1:
-                raise ValueError(f"Cardinalidad inválida en regla MD2: ant={ant}, cons={cons}")
+                raise ValueError("Cardinalidad inválida en regla MD2")
+            if len(set(ant)) != len(ant):
+                raise ValueError("Antecedente contiene categorías duplicadas")
             if any(cat not in vocab_set for cat in (*ant, *cons)):
-                raise ValueError(f"Categoría fuera de vocabulario en regla MD2: ant={ant}, cons={cons}")
+                raise ValueError("Categoría fuera de vocabulario en regla MD2")
             if set(ant) & set(cons):
-                raise ValueError(f"Antecedente y consecuente se solapan en regla MD2: ant={ant}, cons={cons}")
+                raise ValueError("Antecedente y consecuente se solapan en regla MD2")
+            rule_key = (frozenset(ant), cons[0])
+            if rule_key in seen_rules:
+                raise ValueError("Regla duplicada en reglas_desarrollo.csv")
+            seen_rules.add(rule_key)
             confidence = float(row["confidence"])
             support = float(row["support"])
             lift = float(row["lift"])
-            if not all(math.isfinite(val) for val in (confidence, support, lift)) or lift <= 0:
-                raise ValueError(f"Métricas inválidas en regla MD2: ant={ant}, cons={cons}")
+            if (
+                not all(math.isfinite(val) for val in (confidence, support, lift))
+                or not (0.0 <= confidence <= 1.0)
+                or not (0.0 <= support <= 1.0)
+                or lift <= 0.0
+            ):
+                raise ValueError("Métricas inválidas en regla MD2")
             rule = c.Rule(
                 antecedent=ant,
                 consequent=cons,
@@ -181,17 +211,65 @@ class MD2Provider:
             if any(cat not in vocab_set for cat in (*t_ant, *t_cons)):
                 raise ValueError(f"Categoría fuera de vocabulario en test MD2: ant={t_ant}, cons={t_cons}")
         resamples_path = base / "md2_estabilidad_remuestreos.csv"
-        resamples = tuple(_read_csv(resamples_path))
+        resamples = _read_csv(resamples_path)
+        resample_ok = [row for row in resamples if row.get("estado") == "OK"]
+        if not resample_ok:
+            raise ValueError("md2_estabilidad_remuestreos.csv no contiene remuestreos OK")
+        j20_vals = [float(row["jaccard20_vs_base"]) for row in resample_ok]
+        j50_vals = [float(row["jaccard50_vs_base"]) for row in resample_ok]
+        if any(not math.isfinite(v) or not (0.0 <= v <= 1.0) for v in (*j20_vals, *j50_vals)):
+            raise ValueError("Valores Jaccard inválidos en md2_estabilidad_remuestreos.csv")
+        j20_mean = sum(j20_vals) / len(j20_vals)
+        j50_mean = sum(j50_vals) / len(j50_vals)
+
         sensitivity_path = base / "md2_sensibilidad_umbrales.csv"
-        sensitivity = tuple(_read_csv(sensitivity_path))
-        if not sensitivity:
-            raise ValueError("md2_sensibilidad_umbrales.csv está vacío")
+        sensitivity = _read_csv(sensitivity_path)
+        sensitivity_metrics: list[tuple[str, str, float]] = []
+        for row in sensitivity:
+            if row.get("estado") == "OK":
+                n_val = float(row["n_reglas"])
+                if not math.isfinite(n_val) or n_val < 0:
+                    raise ValueError("n_reglas inválido en md2_sensibilidad_umbrales.csv")
+                sensitivity_metrics.append((row["familia"], row["valor"], n_val))
+        if not sensitivity_metrics:
+            raise ValueError("md2_sensibilidad_umbrales.csv no contiene filas OK")
+
         algo_path = base / "md2_comparacion_algoritmos.csv"
-        algorithms = tuple(_read_csv(algo_path))
+        algorithms = _read_csv(algo_path)
+        algo_times: dict[str, float] = {}
+        for row in algorithms:
+            wall = float(row["wall_s"])
+            if not math.isfinite(wall) or wall < 0:
+                raise ValueError("Tiempo wall_s inválido en md2_comparacion_algoritmos.csv")
+            algo_times[row["algoritmo"]] = wall
+        if "apriori" not in algo_times or "fpgrowth" not in algo_times:
+            raise ValueError("Faltan algoritmos apriori/fpgrowth en md2_comparacion_algoritmos.csv")
 
         n_baskets_dev = int(contract["n_cestas"])
-        n_itemsets_dev = int(contract["n_itemsets"])
         n_test = int(test_summary["N_test"])
+        new_rules_test = int(test_summary["reglas_nuevas_en_test"])
+        if n_baskets_dev <= 0 or n_test <= 0 or new_rules_test < 0:
+            raise ValueError("Conteos de cestas o test inválidos")
+
+        lead_test = self._find_frozen_rule_in_rows(
+            frozen_test_rules, {"Swimsuit", "Swimwear bottom"}, {"Bikini top"}
+        )
+        lead_test_confidence = float(lead_test["confianza_test"])
+        lead_test_lift = float(lead_test["lift_test"])
+        if (
+            not math.isfinite(lead_test_confidence)
+            or not (0.0 <= lead_test_confidence <= 1.0)
+            or not math.isfinite(lead_test_lift)
+            or lead_test_lift <= 0.0
+        ):
+            raise ValueError("Métricas de regla auditada en test inválidas")
+
+        persistent_count = sum(
+            1
+            for row in frozen_test_rules
+            if row.get("estado") == "PERSISTENTE"
+            and ("n_XY" not in row or int(row["n_XY"]) > 0)
+        )
 
         dev_rules_meta = c.Metadata(
             model="FP-Growth / Apriori (ruleset congelado)",
@@ -274,16 +352,22 @@ class MD2Provider:
 
         return MD2Bundle(
             vocabulary=vocab,
-            vocabulary_set=frozenset(vocab),
+            vocabulary_set=vocab_set,
             rules=tuple(indexed_rules),
             n_baskets_dev=n_baskets_dev,
             n_rules_dev=n_rules_dev,
             n_itemsets_dev=n_itemsets_dev,
-            test_summary=test_summary,
-            frozen_test_rules=frozen_test_rules,
-            resamples=resamples,
-            sensitivity=sensitivity,
-            algorithms=algorithms,
+            n_test=n_test,
+            new_rules_test=new_rules_test,
+            total_frozen_test=len(frozen_test_rules),
+            persistent_count=persistent_count,
+            lead_test_confidence=lead_test_confidence,
+            lead_test_lift=lead_test_lift,
+            j20_mean=j20_mean,
+            j50_mean=j50_mean,
+            apriori_time=algo_times["apriori"],
+            fpgrowth_time=algo_times["fpgrowth"],
+            sensitivity_metrics=tuple(sensitivity_metrics),
             dev_rules_meta=dev_rules_meta,
             dev_vocab_meta=dev_vocab_meta,
             test_meta=test_meta,
@@ -352,13 +436,13 @@ class MD2Provider:
             metadata=bundle.dev_rules_meta,
         )
 
-    def _find_frozen_rule(
+    def _find_frozen_rule_in_rows(
         self,
-        bundle: MD2Bundle,
+        rows: tuple[dict[str, str], ...],
         antecedent: set[str],
         consequent: set[str],
     ) -> dict[str, str]:
-        for row in bundle.frozen_test_rules:
+        for row in rows:
             row_ant = {part.strip() for part in row["ant"].split("|") if part.strip()}
             row_cons = {part.strip() for part in row["cons"].split("|") if part.strip()}
             if row_ant == antecedent and row_cons == consequent:
@@ -367,22 +451,8 @@ class MD2Provider:
 
     def _evaluation(self) -> c.Scientific[c.Evaluation]:
         bundle = self._load()
-        persistent_count = sum(
-            1
-            for row in bundle.frozen_test_rules
-            if row.get("estado") == "PERSISTENTE"
-            and ("n_XY" not in row or int(row["n_XY"]) > 0)
-        )
-        total_frozen = len(bundle.frozen_test_rules)
-        lead_test = self._find_frozen_rule(
-            bundle, {"Swimsuit", "Swimwear bottom"}, {"Bikini top"}
-        )
-
-        resample_ok = [row for row in bundle.resamples if row.get("estado") == "OK"]
-        j20_mean = sum(float(row["jaccard20_vs_base"]) for row in resample_ok) / len(resample_ok)
-        j50_mean = sum(float(row["jaccard50_vs_base"]) for row in resample_ok) / len(resample_ok)
-
-        algo_times = {row["algoritmo"]: float(row["wall_s"]) for row in bundle.algorithms}
+        persistent_count = bundle.persistent_count
+        total_frozen = bundle.total_frozen_test
 
         metrics = [
             c.Metric(
@@ -397,12 +467,12 @@ class MD2Provider:
             ),
             c.Metric(
                 name="Confianza test (Swimsuit + Swimwear bottom → Bikini top)",
-                value=float(lead_test["confianza_test"]),
+                value=bundle.lead_test_confidence,
                 metadata=bundle.test_meta.model_copy(update={"unit": "confianza"}),
             ),
             c.Metric(
                 name="Lift test (Swimsuit + Swimwear bottom → Bikini top)",
-                value=float(lead_test["lift_test"]),
+                value=bundle.lead_test_lift,
                 metadata=bundle.test_meta.model_copy(update={"unit": "lift"}),
             ),
             c.Metric(
@@ -422,37 +492,36 @@ class MD2Provider:
             ),
             c.Metric(
                 name="Jaccard@20 promedio (3 remuestreos 80%)",
-                value=j20_mean,
+                value=bundle.j20_mean,
                 metadata=bundle.stability_meta,
             ),
             c.Metric(
                 name="Jaccard@50 promedio (3 remuestreos 80%)",
-                value=j50_mean,
+                value=bundle.j50_mean,
                 metadata=bundle.stability_meta,
             ),
             c.Metric(
                 name="Tiempo Apriori (1,831 itemsets)",
-                value=algo_times["apriori"],
+                value=bundle.apriori_time,
                 metadata=bundle.algo_meta,
             ),
             c.Metric(
                 name="Tiempo FP-Growth (1,831 itemsets)",
-                value=algo_times["fpgrowth"],
+                value=bundle.fpgrowth_time,
                 metadata=bundle.algo_meta,
             ),
             *[
                 c.Metric(
-                    name=f"Sensibilidad {row['familia']}={row['valor']} (reglas)",
-                    value=float(row["n_reglas"]),
+                    name=f"Sensibilidad {familia}={valor} (reglas)",
+                    value=n_val,
                     metadata=bundle.sensitivity_meta,
                 )
-                for row in bundle.sensitivity
-                if row.get("estado") == "OK"
+                for familia, valor, n_val in bundle.sensitivity_metrics
             ],
         ]
 
         notes = [
-            f"Test evaluado sobre {bundle.test_summary['N_test']:,} cestas cliente-día: {persistent_count}/{total_frozen} reglas congeladas persistieron (reglas nuevas en test: {bundle.test_summary['reglas_nuevas_en_test']}).",
+            f"Test evaluado sobre {bundle.n_test:,} cestas cliente-día: {persistent_count}/{total_frozen} reglas congeladas persistieron (reglas nuevas en test: {bundle.new_rules_test}).",
             "Las 1,717 reglas del ruleset pertenecen a la partición desarrollo (hasta 2020-06-30); no afirmar que todas fueron verificadas en test.",
             "Coocurrencia cliente-día en product_type_name: no expresa causalidad ni recomendación individual por SKU.",
             "Estado oficial semana 12: EVALUACION_INCOMPLETA únicamente para factibilidad por article_id individual (fuera del alcance de la demo).",
