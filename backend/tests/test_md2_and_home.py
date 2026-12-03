@@ -1,5 +1,6 @@
 """Pruebas unitarias, HTTP y de paridad para MD2 y Home sin exponer datos privados."""
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -8,7 +9,10 @@ from fastapi.testclient import TestClient
 from app.core import routes
 from app.main import app
 
-REAL_ARTIFACT_ROOT = Path(r"C:\Users\User\hm_artifacts")
+
+def _real_artifact_root() -> Path | None:
+    value = os.environ.get("HM_ARTIFACT_ROOT")
+    return Path(value).expanduser().resolve() if value else None
 
 
 @pytest.fixture
@@ -188,11 +192,10 @@ def test_corrupted_artifacts_mark_modules_unavailable(isolated_artifacts: Path):
 
 
 @pytest.mark.skipif(
-    not (REAL_ARTIFACT_ROOT / "md2/modelos/reglas_desarrollo.csv").is_file(),
-    reason="Artefactos privados MD2 no presentes en este entorno",
+    not (_real_artifact_root() and (_real_artifact_root() / "md2/modelos/reglas_desarrollo.csv").is_file()),
+    reason="HM_ARTIFACT_ROOT no configurado con artefactos privados MD2 en este entorno",
 )
-def test_real_md2_and_home_parity(monkeypatch):
-    monkeypatch.setenv("HM_ARTIFACT_ROOT", str(REAL_ARTIFACT_ROOT))
+def test_real_md2_and_home_parity():
     routes.providers.clear()
     try:
         with TestClient(app) as client:
