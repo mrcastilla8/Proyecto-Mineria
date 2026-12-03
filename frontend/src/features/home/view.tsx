@@ -121,7 +121,7 @@ export default function HomeView() {
               <Panel title="Artículos en catálogo">
                 <p className="metric-value">{number(summaryState.data.data.articles, 0)}</p>
                 <p className="text-sm text-muted mt-1">
-                  SKUs únicos en 76 categorías <code className="text-foreground">product_type_name</code>
+                  artículos únicos (<code className="text-foreground">article_id</code>) en el catálogo preparado
                 </p>
               </Panel>
             </div>
