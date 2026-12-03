@@ -7,7 +7,7 @@ import type { components } from "@/lib/api-schema";
 import { number, percentage } from "@/lib/format";
 import { useQuery } from "@/lib/use-query";
 import { EvaluationTabs } from "@/components/shared/evaluation";
-import { Field, Panel, Reveal } from "@/components/shared/primitives";
+import { Field, Panel } from "@/components/shared/primitives";
 import { Metric, Provenance } from "@/components/shared/science";
 import { ScientificChart } from "@/components/shared/scientific-chart";
 import { State } from "@/components/shared/state";
@@ -352,7 +352,6 @@ export default function MD2View() {
   );
 
   return (
-    <Reveal>
       <section className="space-y-6">
         <header>
           <p className="eyebrow">Fashion intelligence / 02</p>
@@ -369,6 +368,5 @@ export default function MD2View() {
 
         <EvaluationTabs demonstration={demonstration} evaluation={evaluation} />
       </section>
-    </Reveal>
   );
 }

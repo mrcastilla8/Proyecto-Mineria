@@ -6,7 +6,7 @@ import { ArrowRight } from "lucide-react";
 import { api } from "@/lib/api";
 import { useQuery } from "@/lib/use-query";
 import { isoDate, number } from "@/lib/format";
-import { Panel, Reveal } from "@/components/shared/primitives";
+import { Panel } from "@/components/shared/primitives";
 import { Provenance } from "@/components/shared/science";
 import { State } from "@/components/shared/state";
 import { Button } from "@/components/ui/button";
@@ -59,7 +59,6 @@ export default function HomeView() {
   const modules = healthState.status === "ready" ? healthState.data.modules : undefined;
 
   return (
-    <Reveal>
       <section className="space-y-8">
         <header>
           <p className="eyebrow">Fashion intelligence / 00</p>
@@ -177,6 +176,5 @@ export default function HomeView() {
           })}
         </div>
       </section>
-    </Reveal>
   );
 }
