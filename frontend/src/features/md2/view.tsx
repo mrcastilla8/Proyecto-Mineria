@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useMemo, useState } from "react";
+import dynamic from "next/dynamic";
 import { ArrowRight } from "lucide-react";
 import { api } from "@/lib/api";
 import type { components } from "@/lib/api-schema";
@@ -9,9 +10,13 @@ import { useQuery } from "@/lib/use-query";
 import { EvaluationTabs } from "@/components/shared/evaluation";
 import { Field, Panel } from "@/components/shared/primitives";
 import { Metric, Provenance } from "@/components/shared/science";
-import { ScientificChart } from "@/components/shared/scientific-chart";
 import { State } from "@/components/shared/state";
 import { Button } from "@/components/ui/button";
+
+const ScientificChart = dynamic(
+  () => import("@/components/shared/scientific-chart").then((mod) => mod.ScientificChart),
+  { ssr: false }
+);
 
 type Rule = components["schemas"]["Rule"];
 type SortBy = "lift" | "confidence" | "support";
