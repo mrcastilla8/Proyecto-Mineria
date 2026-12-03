@@ -82,8 +82,8 @@ test.describe("MD2 interacciones", () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
 
     await page.getByLabel("Filtrar categoría (product_type_name)").fill("Swim");
-    await expect(page.getByRole("button", { name: "Swimsuit" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Dress" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Swimsuit", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Dress", exact: true })).toHaveCount(0);
 
     await page.getByRole("button", { name: "Swimsuit + Swimwear bottom → Dress" }).click();
     await expect(page.getByText(/0[.,]142\s*%/).first()).toBeVisible();
