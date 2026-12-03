@@ -7,6 +7,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import math
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -106,31 +107,60 @@ class MD2Provider:
         contract_path = base / "modelos/contrato_cestas.json"
         contract = json.loads(contract_path.read_text(encoding="utf-8"))
         vocab = tuple(sorted(str(item) for item in contract["vocabulario"]))
+        if not vocab:
+            raise ValueError("El vocabulario de contrato_cestas.json está vacío")
+        vocab_set = frozenset(vocab)
 
         indexed_rules: list[IndexedRule] = []
         for row in _read_csv(rules_path):
             ant = [part.strip() for part in row["ant"].split("|") if part.strip()]
             cons = [part.strip() for part in row["cons"].split("|") if part.strip()]
+            if not (1 <= len(ant) <= 2) or len(cons) != 1:
+                raise ValueError(f"Cardinalidad inválida en regla MD2: ant={ant}, cons={cons}")
+            if any(cat not in vocab_set for cat in (*ant, *cons)):
+                raise ValueError(f"Categoría fuera de vocabulario en regla MD2: ant={ant}, cons={cons}")
+            if set(ant) & set(cons):
+                raise ValueError(f"Antecedente y consecuente se solapan en regla MD2: ant={ant}, cons={cons}")
+            confidence = float(row["confidence"])
+            support = float(row["support"])
+            lift = float(row["lift"])
+            if not all(math.isfinite(val) for val in (confidence, support, lift)) or lift <= 0:
+                raise ValueError(f"Métricas inválidas en regla MD2: ant={ant}, cons={cons}")
             rule = c.Rule(
                 antecedent=ant,
                 consequent=cons,
-                confidence=float(row["confidence"]),
-                support=float(row["support"]),
-                lift=float(row["lift"]),
+                confidence=confidence,
+                support=support,
+                lift=lift,
             )
             indexed_rules.append(IndexedRule(rule=rule, antecedent_set=frozenset(ant)))
+
+        n_rules_dev = int(contract["n_reglas"])
+        if len(indexed_rules) != n_rules_dev:
+            raise ValueError(
+                f"Cantidad de reglas ({len(indexed_rules)}) no coincide con n_reglas del contrato ({n_rules_dev})"
+            )
 
         test_summary_path = base / "md2_resumen_prueba_final.json"
         test_summary = json.loads(test_summary_path.read_text(encoding="utf-8"))
         frozen_test_path = base / "md2_reglas_congeladas_test.csv"
         frozen_test_rules = tuple(_read_csv(frozen_test_path))
+        expected_frozen = int(test_summary["reglas_congeladas"])
+        if len(frozen_test_rules) != expected_frozen:
+            raise ValueError(
+                f"Reglas congeladas en test ({len(frozen_test_rules)}) difieren de resumen ({expected_frozen})"
+            )
+        for row in frozen_test_rules:
+            t_ant = [part.strip() for part in row["ant"].split("|") if part.strip()]
+            t_cons = [part.strip() for part in row["cons"].split("|") if part.strip()]
+            if any(cat not in vocab_set for cat in (*t_ant, *t_cons)):
+                raise ValueError(f"Categoría fuera de vocabulario en test MD2: ant={t_ant}, cons={t_cons}")
         resamples_path = base / "md2_estabilidad_remuestreos.csv"
         resamples = tuple(_read_csv(resamples_path))
         algo_path = base / "md2_comparacion_algoritmos.csv"
         algorithms = tuple(_read_csv(algo_path))
 
         n_baskets_dev = int(contract["n_cestas"])
-        n_rules_dev = int(contract["n_reglas"])
         n_itemsets_dev = int(contract["n_itemsets"])
         n_test = int(test_summary["N_test"])
 
@@ -271,11 +301,26 @@ class MD2Provider:
             metadata=bundle.dev_rules_meta,
         )
 
+    def _find_frozen_rule(
+        self,
+        bundle: MD2Bundle,
+        antecedent: set[str],
+        consequent: set[str],
+    ) -> dict[str, str]:
+        for row in bundle.frozen_test_rules:
+            row_ant = {part.strip() for part in row["ant"].split("|") if part.strip()}
+            row_cons = {part.strip() for part in row["cons"].split("|") if part.strip()}
+            if row_ant == antecedent and row_cons == consequent:
+                return row
+        raise ValueError("Regla auditada Swimsuit + Swimwear bottom -> Bikini top no encontrada en test")
+
     def _evaluation(self) -> c.Scientific[c.Evaluation]:
         bundle = self._load()
         persistent_count = sum(1 for row in bundle.frozen_test_rules if row.get("estado") == "PERSISTENTE")
         total_frozen = len(bundle.frozen_test_rules)
-        lead_test = bundle.frozen_test_rules[0]
+        lead_test = self._find_frozen_rule(
+            bundle, {"Swimsuit", "Swimwear bottom"}, {"Bikini top"}
+        )
 
         resample_ok = [row for row in bundle.resamples if row.get("estado") == "OK"]
         j20_mean = sum(float(row["jaccard20_vs_base"]) for row in resample_ok) / len(resample_ok)
