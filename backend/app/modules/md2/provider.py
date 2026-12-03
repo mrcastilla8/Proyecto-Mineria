@@ -93,18 +93,41 @@ class MD2Provider:
     """Proveedor determinista para consulta de vocabulario, reglas y evaluación MD2."""
 
     def __init__(self) -> None:
-        self._cache_key: tuple[str, int] | None = None
+        self._cache_key: tuple[str, tuple[tuple[str, int, int], ...]] | None = None
         self._bundle: MD2Bundle | None = None
+
+    def _compute_cache_key(self, base: Path) -> tuple[str, tuple[tuple[str, int, int], ...]]:
+        signatures = tuple(
+            (rel, st.st_mtime_ns, st.st_size)
+            for rel in REQUIRED_FILES
+            for st in [(base / rel).stat()]
+        )
+        return (str(base), signatures)
 
     def _load(self) -> MD2Bundle:
         base = _resolve_md2_dir()
         if base is None:
+            self._cache_key = None
+            self._bundle = None
             raise HTTPException(503, "Artefactos MD2 no disponibles en HM_ARTIFACT_ROOT")
 
-        rules_path = base / "modelos/reglas_desarrollo.csv"
-        cache_key = (str(base), rules_path.stat().st_mtime_ns)
+        cache_key = self._compute_cache_key(base)
         if self._cache_key == cache_key and self._bundle is not None:
             return self._bundle
+
+        try:
+            bundle = self._build_bundle(base)
+        except (ValueError, KeyError, TypeError, json.JSONDecodeError, csv.Error, UnicodeDecodeError, OSError) as exc:
+            self._cache_key = None
+            self._bundle = None
+            raise HTTPException(503, "Artefactos MD2 inválidos o corruptos") from exc
+
+        self._cache_key = cache_key
+        self._bundle = bundle
+        return bundle
+
+    def _build_bundle(self, base: Path) -> MD2Bundle:
+        rules_path = base / "modelos/reglas_desarrollo.csv"
 
         contract_path = base / "modelos/contrato_cestas.json"
         contract = json.loads(contract_path.read_text(encoding="utf-8"))
@@ -249,7 +272,7 @@ class MD2Provider:
             provisional=False,
         )
 
-        bundle = MD2Bundle(
+        return MD2Bundle(
             vocabulary=vocab,
             vocabulary_set=frozenset(vocab),
             rules=tuple(indexed_rules),
@@ -268,19 +291,25 @@ class MD2Provider:
             sensitivity_meta=sensitivity_meta,
             algo_meta=algo_meta,
         )
-        self._cache_key = cache_key
-        self._bundle = bundle
-        return bundle
 
     def status(self) -> c.ModuleStatus:
         if _resolve_md2_dir() is None:
+            self._cache_key = None
+            self._bundle = None
             return c.ModuleStatus(available=False, reason="Artefactos MD2 no configurados en HM_ARTIFACT_ROOT")
+        try:
+            self._load()
+        except HTTPException as exc:
+            return c.ModuleStatus(available=False, reason=str(exc.detail))
         return c.ModuleStatus(available=True, reason="Ruleset MD2 y evidencias listos")
 
     def artifacts(self) -> list[c.Metadata]:
         if _resolve_md2_dir() is None:
             return []
-        bundle = self._load()
+        try:
+            bundle = self._load()
+        except HTTPException:
+            return []
         return [
             bundle.dev_vocab_meta,
             bundle.dev_rules_meta,
