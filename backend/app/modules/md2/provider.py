@@ -441,7 +441,7 @@ class MD2Provider:
         query = c.RuleQuery.model_validate(arguments)
         unknown = [cat for cat in query.categories if cat not in bundle.vocabulary_set]
         if unknown:
-            raise HTTPException(422, f"Categoría desconocida en vocabulario MD2: {', '.join(unknown)}")
+            raise HTTPException(422, "Categoría desconocida en vocabulario MD2")
 
         selected = frozenset(query.categories)
         matches = [item.rule for item in bundle.rules if selected.issubset(item.antecedent_set)]
