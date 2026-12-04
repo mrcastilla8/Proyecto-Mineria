@@ -83,12 +83,16 @@ class MD2Bundle:
     persistent_count: int
     lead_test_confidence: float
     lead_test_lift: float
+    n_resamples_ok: int
     j20_mean: float
     j50_mean: float
     apriori_time: float
     fpgrowth_time: float
+    apriori_itemsets: int
+    fpgrowth_itemsets: int
     sensitivity_metrics: tuple[tuple[str, str, float], ...]
     dev_rules_meta: c.Metadata
+    dev_itemsets_meta: c.Metadata
     dev_vocab_meta: c.Metadata
     test_meta: c.Metadata
     stability_meta: c.Metadata
@@ -262,11 +266,14 @@ class MD2Provider:
         algo_path = base / "md2_comparacion_algoritmos.csv"
         algorithms = _read_csv(algo_path)
         algo_times: dict[str, float] = {}
+        algo_itemsets: dict[str, int] = {}
         for row in algorithms:
             wall = float(row["wall_s"])
-            if not math.isfinite(wall) or wall < 0:
-                raise ValueError("Tiempo wall_s inválido en md2_comparacion_algoritmos.csv")
+            n_algo_itemsets = int(row["itemsets"])
+            if not math.isfinite(wall) or wall < 0 or n_algo_itemsets <= 0:
+                raise ValueError("Métricas inválidas en md2_comparacion_algoritmos.csv")
             algo_times[row["algoritmo"]] = wall
+            algo_itemsets[row["algoritmo"]] = n_algo_itemsets
         if "apriori" not in algo_times or "fpgrowth" not in algo_times:
             raise ValueError("Faltan algoritmos apriori/fpgrowth en md2_comparacion_algoritmos.csv")
 
@@ -301,6 +308,19 @@ class MD2Provider:
             source="reglas_desarrollo.csv (HM_MD2_Modelos_PRIVADO)",
             sha256=_sha256(rules_path),
             unit="reglas de asociación categórica",
+            period_start=DEV_PERIOD_START,
+            period_end=DEV_PERIOD_END,
+            partition="desarrollo",
+            sample_size=n_baskets_dev,
+            limitations=MD2_LIMITATIONS,
+            provisional=False,
+        )
+        dev_itemsets_meta = c.Metadata(
+            model="Itemsets frecuentes MD2 (FP-Growth / Apriori)",
+            artifact_version="md2-v1",
+            source="itemsets_frecuentes.csv (HM_MD2_Modelos_PRIVADO)",
+            sha256=_sha256(itemsets_path),
+            unit="itemsets",
             period_start=DEV_PERIOD_START,
             period_end=DEV_PERIOD_END,
             partition="desarrollo",
@@ -387,12 +407,16 @@ class MD2Provider:
             persistent_count=persistent_count,
             lead_test_confidence=lead_test_confidence,
             lead_test_lift=lead_test_lift,
+            n_resamples_ok=len(resample_ok),
             j20_mean=j20_mean,
             j50_mean=j50_mean,
             apriori_time=algo_times["apriori"],
             fpgrowth_time=algo_times["fpgrowth"],
+            apriori_itemsets=algo_itemsets["apriori"],
+            fpgrowth_itemsets=algo_itemsets["fpgrowth"],
             sensitivity_metrics=tuple(sensitivity_metrics),
             dev_rules_meta=dev_rules_meta,
+            dev_itemsets_meta=dev_itemsets_meta,
             dev_vocab_meta=dev_vocab_meta,
             test_meta=test_meta,
             stability_meta=stability_meta,
@@ -420,6 +444,7 @@ class MD2Provider:
             return []
         return [
             bundle.dev_vocab_meta,
+            bundle.dev_itemsets_meta,
             bundle.dev_rules_meta,
             bundle.test_meta,
             bundle.stability_meta,
@@ -485,7 +510,7 @@ class MD2Provider:
                 metadata=bundle.test_meta.model_copy(update={"unit": f"reglas (de {total_frozen})"}),
             ),
             c.Metric(
-                name="Tasa de persistencia top-20 en test",
+                name=f"Tasa de persistencia top-{total_frozen} en test",
                 value=persistent_count / total_frozen if total_frozen else 0.0,
                 metadata=bundle.test_meta.model_copy(update={"unit": "proporción"}),
             ),
@@ -507,7 +532,7 @@ class MD2Provider:
             c.Metric(
                 name="Itemsets frecuentes en desarrollo",
                 value=float(bundle.n_itemsets_dev),
-                metadata=bundle.dev_rules_meta.model_copy(update={"unit": "itemsets"}),
+                metadata=bundle.dev_itemsets_meta,
             ),
             c.Metric(
                 name="Vocabulario de categorías (product_type_name)",
@@ -515,22 +540,22 @@ class MD2Provider:
                 metadata=bundle.dev_vocab_meta,
             ),
             c.Metric(
-                name="Jaccard@20 promedio (3 remuestreos 80%)",
+                name=f"Jaccard@20 promedio ({bundle.n_resamples_ok} remuestreos 80%)",
                 value=bundle.j20_mean,
                 metadata=bundle.stability_meta,
             ),
             c.Metric(
-                name="Jaccard@50 promedio (3 remuestreos 80%)",
+                name=f"Jaccard@50 promedio ({bundle.n_resamples_ok} remuestreos 80%)",
                 value=bundle.j50_mean,
                 metadata=bundle.stability_meta,
             ),
             c.Metric(
-                name="Tiempo Apriori (1,831 itemsets)",
+                name=f"Tiempo Apriori ({bundle.apriori_itemsets:,} itemsets)",
                 value=bundle.apriori_time,
                 metadata=bundle.algo_meta,
             ),
             c.Metric(
-                name="Tiempo FP-Growth (1,831 itemsets)",
+                name=f"Tiempo FP-Growth ({bundle.fpgrowth_itemsets:,} itemsets)",
                 value=bundle.fpgrowth_time,
                 metadata=bundle.algo_meta,
             ),
@@ -546,7 +571,7 @@ class MD2Provider:
 
         notes = [
             f"Test evaluado sobre {bundle.n_test:,} cestas cliente-día: {persistent_count}/{total_frozen} reglas congeladas persistieron (reglas nuevas en test: {bundle.new_rules_test}).",
-            "Las 1,717 reglas del ruleset pertenecen a la partición desarrollo (hasta 2020-06-30); no afirmar que todas fueron verificadas en test.",
+            f"Las {bundle.n_rules_dev:,} reglas del ruleset pertenecen a la partición desarrollo (hasta 2020-06-30); no afirmar que todas fueron verificadas en test.",
             "Coocurrencia cliente-día en product_type_name: no expresa causalidad ni recomendación individual por SKU.",
             "Estado oficial semana 12: EVALUACION_INCOMPLETA únicamente para factibilidad por article_id individual (fuera del alcance de la demo).",
         ]
