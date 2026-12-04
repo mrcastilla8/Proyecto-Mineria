@@ -1,4 +1,5 @@
 """Pruebas unitarias, HTTP y de paridad para MD2 y Home sin exponer datos privados."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -168,13 +169,39 @@ def test_md2_filtering_sorting_limit_and_validation(isolated_artifacts: Path):
 
 
 def test_md2_evaluation_finds_audited_rule_and_sensitivity(isolated_artifacts: Path):
+    expected_itemsets_sha = hashlib.sha256(
+        (isolated_artifacts / "md2/modelos/itemsets_frecuentes.csv").read_bytes()
+    ).hexdigest()
+    expected_rules_sha = hashlib.sha256(
+        (isolated_artifacts / "md2/modelos/reglas_desarrollo.csv").read_bytes()
+    ).hexdigest()
+
     with TestClient(app) as client:
         ev = client.get("/api/v1/md2/evaluacion")
         assert ev.status_code == 200
-        metrics = {m["name"]: m for m in ev.json()["data"]["metrics"]}
+        ev_data = ev.json()["data"]
+        metrics = {m["name"]: m for m in ev_data["metrics"]}
         assert metrics["Confianza test (Swimsuit + Swimwear bottom → Bikini top)"]["value"] == pytest.approx(0.8346)
         assert metrics["Sensibilidad soporte=0.0005 (reglas)"]["value"] == 368.0
         assert metrics["Sensibilidad confianza=0.2 (reglas)"]["value"] == 1717.0
+
+        itemsets_metric = metrics["Itemsets frecuentes en desarrollo"]
+        assert itemsets_metric["value"] == 5.0
+        assert itemsets_metric["metadata"]["source"] == "itemsets_frecuentes.csv (HM_MD2_Modelos_PRIVADO)"
+        assert itemsets_metric["metadata"]["sha256"] == expected_itemsets_sha
+        assert itemsets_metric["metadata"]["sha256"] != expected_rules_sha
+        assert itemsets_metric["metadata"]["unit"] == "itemsets"
+        assert itemsets_metric["metadata"]["partition"] == "desarrollo"
+
+        assert "Tasa de persistencia top-2 en test" in metrics
+        assert "Jaccard@20 promedio (2 remuestreos 80%)" in metrics
+        assert "Jaccard@50 promedio (2 remuestreos 80%)" in metrics
+        assert "Tiempo Apriori (5 itemsets)" in metrics
+        assert "Tiempo FP-Growth (5 itemsets)" in metrics
+        assert any("Las 3 reglas del ruleset pertenecen" in note for note in ev_data["notes"])
+
+        manifest_sources = {a["source"]: a["sha256"] for a in client.get("/api/v1/manifest").json()["artifacts"]}
+        assert manifest_sources.get("itemsets_frecuentes.csv (HM_MD2_Modelos_PRIVADO)") == expected_itemsets_sha
 
 
 def test_corrupted_artifacts_mark_modules_unavailable(isolated_artifacts: Path):
@@ -277,10 +304,19 @@ def test_real_md2_and_home_parity():
             assert rules[0]["support"] == pytest.approx(0.004849375459221161)
 
             ev = client.get("/api/v1/md2/evaluacion").json()["data"]
-            metrics = {m["name"]: m["value"] for m in ev["metrics"]}
+            metrics_by_name = {m["name"]: m for m in ev["metrics"]}
+            metrics = {name: item["value"] for name, item in metrics_by_name.items()}
             assert metrics["Reglas congeladas persistentes en test"] == 20.0
+            assert metrics["Tasa de persistencia top-20 en test"] == pytest.approx(1.0)
             assert metrics["Reglas en ruleset de desarrollo"] == 1717.0
             assert metrics["Itemsets frecuentes en desarrollo"] == 1831.0
+            assert (
+                metrics_by_name["Itemsets frecuentes en desarrollo"]["metadata"]["source"]
+                == "itemsets_frecuentes.csv (HM_MD2_Modelos_PRIVADO)"
+            )
+            assert "Jaccard@20 promedio (3 remuestreos 80%)" in metrics
+            assert "Tiempo Apriori (1,831 itemsets)" in metrics
+            assert "Tiempo FP-Growth (1,831 itemsets)" in metrics
             assert metrics["Confianza test (Swimsuit + Swimwear bottom → Bikini top)"] == pytest.approx(
                 0.8345864661654135
             )
