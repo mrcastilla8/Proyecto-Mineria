@@ -1,14 +1,15 @@
 """Auditoría y preparación offline segura de artefactos MD3.
 
-Procedencia y procedimiento aislado:
+Procedencia y modelo de confianza:
 - Los artefactos privados (`SARIMA_101_011_7.pkl` y evidencias) proceden del
   entrenamiento offline del equipo (Grupo 2, protocolo MD3_v3, Python 3.13.18 /
   statsmodels 0.15.0) y nunca se versionan ni se deserializan en FastAPI.
-- Este módulo debe ejecutarse únicamente en un entorno aislado de confianza con
-  `requirements-preparation.txt`. El hash SHA-256 del manifiesto verifica
-  integridad respecto a la exportación original, pero no garantiza seguridad
-  intrínseca de `pickle`; por ello se valida el manifiesto antes de abrir el
-  `.pkl` y se exporta un estado puramente numérico (`md3_sarima_state.json`).
+- Un entorno virtual (`venv`) separa dependencias de Python, pero **no** ofrece
+  aislamiento de seguridad frente a código arbitrario ejecutado por `pickle.load()`.
+  La seguridad depende de confiar en la procedencia verificada del artefacto y,
+  cuando corresponda, ejecutar este script bajo permisos restringidos o sandbox
+  sin credenciales. El SHA-256 valida integridad frente al manifiesto local, no
+  seguridad intrínseca de `pickle`.
 """
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ import json
 import math
 import pickle
 from datetime import date, datetime, timedelta, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from app.core.settings import module_path
@@ -78,6 +79,23 @@ def resolve_md3_paths(root: Path) -> dict[str, Path]:
     }
 
 
+def _safe_manifest_path(base_dir: Path, rel_path: Any) -> Path:
+    """Resuelve una ruta relativa de manifiesto rechazando escapes o rutas absolutas."""
+    if not isinstance(rel_path, str) or not rel_path.strip():
+        raise ValueError("Ruta vacía o inválida en manifest_exportacion.json")
+    if rel_path.startswith(("/", "\\")) or PureWindowsPath(rel_path).is_absolute() or PurePosixPath(rel_path).is_absolute():
+        raise ValueError(f"Ruta absoluta rechazada en manifest_exportacion.json: {rel_path}")
+    normalized_parts = rel_path.replace("\\", "/").split("/")
+    if any(part in ("", ".", "..") for part in normalized_parts):
+        raise ValueError(f"Ruta con segmentos prohibidos en manifest_exportacion.json: {rel_path}")
+
+    base_resolved = base_dir.resolve()
+    candidate = (base_resolved / Path(*normalized_parts)).resolve()
+    if candidate == base_resolved or base_resolved not in candidate.parents:
+        raise ValueError(f"Ruta fuera del directorio autorizado en manifest_exportacion.json: {rel_path}")
+    return candidate
+
+
 def _verify_manifest_hashes(paths: dict[str, Path]) -> dict[str, str]:
     if not paths["manifest"].is_file():
         raise FileNotFoundError("Falta manifest_exportacion.json para verificar procedencia antes de deserializar")
@@ -87,13 +105,20 @@ def _verify_manifest_hashes(paths: dict[str, Path]) -> dict[str, str]:
     if not isinstance(entries, list) or not entries:
         raise ValueError("manifest_exportacion.json no contiene entradas válidas")
 
-    recorded = {entry["ruta"]: entry for entry in entries}
+    recorded: dict[str, dict[str, Any]] = {}
+    for entry in entries:
+        if not isinstance(entry, dict) or "ruta" not in entry:
+            raise ValueError("Entrada inválida en manifest_exportacion.json")
+        rel_path = entry["ruta"]
+        _safe_manifest_path(paths["model_base"], rel_path)
+        recorded[str(rel_path)] = entry
+
     if SARIMA_MANIFEST_KEY not in recorded:
         raise ValueError(f"{SARIMA_MANIFEST_KEY} no está incluido en manifest_exportacion.json")
 
     verified: dict[str, str] = {}
     for rel_path, entry in recorded.items():
-        candidate = paths["model_base"] / rel_path
+        candidate = _safe_manifest_path(paths["model_base"], rel_path)
         if not candidate.is_file():
             raise FileNotFoundError(f"Falta archivo declarado en manifiesto: {rel_path}")
         expected_size = int(entry["tamano_bytes"])

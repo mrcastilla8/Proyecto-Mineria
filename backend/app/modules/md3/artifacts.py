@@ -1,4 +1,9 @@
-"""Carga validada y caché en memoria de artefactos privados MD3 (sin pickle en runtime)."""
+"""Carga validada y caché en memoria de artefactos privados MD3 (sin pickle en runtime).
+
+Nota de integridad: las comprobaciones de esquema JSON, coherencia CSV y hashes
+locales verifican consistencia interna respecto a los archivos recibidos, pero no
+sustituyen una referencia de integridad independiente y confiable.
+"""
 from __future__ import annotations
 
 import csv
@@ -191,14 +196,34 @@ class Md3ArtifactStore:
         if not manifest_path.is_file():
             return
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        entries = {entry["ruta"]: entry for entry in manifest.get("archivos", [])}
+        raw_entries = manifest.get("archivos")
+        if not isinstance(raw_entries, list) or not raw_entries:
+            raise ValueError("manifest_exportacion.json de evidencias inválido o vacío")
+
+        evid_resolved = evid_dir.resolve()
+        entries: dict[str, dict[str, Any]] = {}
+        for entry in raw_entries:
+            if not isinstance(entry, dict) or not isinstance(entry.get("ruta"), str):
+                raise ValueError("Entrada inválida en manifest_exportacion.json de evidencias")
+            rel = entry["ruta"]
+            parts = rel.replace("\\", "/").split("/")
+            if rel.startswith(("/", "\\")) or any(p in ("", ".", "..") for p in parts):
+                raise ValueError(f"Ruta prohibida en manifiesto de evidencias: {rel}")
+            resolved = (evid_resolved / Path(*parts)).resolve()
+            if resolved == evid_resolved or evid_resolved not in resolved.parents:
+                raise ValueError(f"Ruta fuera de evidencias en manifiesto: {rel}")
+            entries[rel] = entry
+
+        missing = [name for name in REQUIRED_EVIDENCE_FILES if name not in entries]
+        if missing:
+            raise ValueError(f"Manifiesto de evidencias omite archivos obligatorios: {', '.join(missing)}")
+
         for name, actual_sha in evidence_sha256.items():
-            if name in entries:
-                expected_sha = str(entries[name]["sha256"])
-                if actual_sha != expected_sha:
-                    raise ValueError(f"Integridad SHA-256 fallida para {name}")
-                if (evid_dir / name).stat().st_size != int(entries[name]["tamano_bytes"]):
-                    raise ValueError(f"Tamaño inesperado para {name}")
+            expected_sha = str(entries[name]["sha256"])
+            if actual_sha != expected_sha:
+                raise ValueError(f"Integridad SHA-256 fallida para {name}")
+            if (evid_dir / name).stat().st_size != int(entries[name]["tamano_bytes"]):
+                raise ValueError(f"Tamaño inesperado para {name}")
 
     def _validate_state(
         self,
@@ -292,6 +317,12 @@ class Md3ArtifactStore:
         )
         if len(test_origin_rows) != 7:
             raise ValueError("Faltan las 7 filas de contraste para 2020-06-03 en md3_pronosticos_test.csv")
+        csv_steps = [int(r["paso"]) for r in test_origin_rows]
+        csv_dates = [r["objetivo"] for r in test_origin_rows]
+        if csv_steps != [1, 2, 3, 4, 5, 6, 7]:
+            raise ValueError(f"Pasos de contraste inválidos para 2020-06-03: {csv_steps}")
+        if csv_dates != EXPECTED_FORECAST_DATES:
+            raise ValueError(f"Fechas objetivo de contraste inválidas para 2020-06-03: {csv_dates}")
         csv_preds = [_finite_float(float(r["prediccion"]), "csv test prediccion") for r in test_origin_rows]
         if max(abs(a - b) for a, b in zip(rollout, csv_preds)) > PARITY_TOLERANCE:
             raise ValueError("Paridad rota entre estado Kalman y md3_pronosticos_test.csv")
@@ -365,9 +396,29 @@ class Md3ArtifactStore:
             targets = [date.fromisoformat(r["objetivo"]) for r in mrows]
             if len(set(targets)) != len(targets):
                 raise ValueError(f"Fechas objetivo duplicadas para {model} ({expected_phase})")
-            origins = {r["origen"] for r in mrows}
-            if len(origins) != 15:
+
+            by_origin: dict[date, list[dict[str, str]]] = {}
+            for r in mrows:
+                orig = date.fromisoformat(r["origen"])
+                by_origin.setdefault(orig, []).append(r)
+            if len(by_origin) != 15:
                 raise ValueError(f"Se esperaban 15 orígenes rodantes para {model} ({expected_phase})")
+
+            for orig, orows in by_origin.items():
+                if len(orows) != 7:
+                    raise ValueError(f"El origen {orig} de {model} ({expected_phase}) debe tener 7 pasos, tiene {len(orows)}")
+                steps_sorted = sorted(int(r["paso"]) for r in orows)
+                if steps_sorted != [1, 2, 3, 4, 5, 6, 7]:
+                    raise ValueError(f"Pasos inválidos para {model} origen {orig} ({expected_phase}): {steps_sorted}")
+                for r in orows:
+                    step = int(r["paso"])
+                    target_date = date.fromisoformat(r["objetivo"])
+                    expected_target = orig + timedelta(days=step)
+                    if target_date != expected_target:
+                        raise ValueError(
+                            f"Inconsistencia temporal en {model} ({expected_phase}): "
+                            f"objetivo {target_date} != origen {orig} + {step} días"
+                        )
 
             errors: list[float] = []
             for r in mrows:

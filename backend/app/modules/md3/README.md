@@ -6,7 +6,9 @@ Módulo asignado a Leonardo Vera (`LeonardoVera`, issues `MD3-01`–`MD3-05`).
 
 - El modelo seleccionado en validación cronológica es `SARIMA_101_011_7` (`SARIMA(1,0,1)(0,1,1,7)`, `trend="n"`), reajustado offline sobre los primeros **623 días** (`2018-09-20` al `2020-06-03`, frecuencia diaria `D`), sin incluir el periodo de test (`2020-06-04` al `2020-09-16`).
 - **Procedencia:** exportación privada del Grupo 2 bajo protocolo `MD3_v3` (entrenamiento original en Python `3.13.18`, `numpy==2.1.3`, `pandas==2.3.3`, `statsmodels==0.15.0`, `duckdb==1.3.2`, registrada en `entrada_y_entorno.json`).
-- **Carga aislada sin Pickle en runtime:** el servidor FastAPI nunca deserializa archivos `.pkl`. El script [prepare.py](prepare.py) se ejecuta previamente en un entorno aislado de confianza con las versiones fijadas en [requirements-preparation.txt](requirements-preparation.txt), valida tamaño y SHA-256 de `modelos/SARIMA_101_011_7.pkl` contra `manifest_exportacion.json` **antes** de deserializar (recordando que un hash verifica integridad frente al manifiesto, no seguridad intrínseca de `pickle`), comprueba orden, frecuencia diaria, serie endógena y paridad a 7 días, y exporta `md3_sarima_state.json` en la carpeta privada configurada por `HM_ARTIFACT_ROOT`.
+- **Preparación sin Pickle en runtime y modelo de confianza:** el servidor FastAPI nunca deserializa archivos `.pkl`. El script [prepare.py](prepare.py) se ejecuta offline con las versiones fijadas en [requirements-preparation.txt](requirements-preparation.txt), rechaza rutas absolutas o de escape (`..`) en `manifest_exportacion.json`, valida tamaño y SHA-256 de `modelos/SARIMA_101_011_7.pkl` **antes** de deserializar, comprueba orden, frecuencia diaria, serie endógena y paridad a 7 días, y exporta `md3_sarima_state.json` en `HM_ARTIFACT_ROOT`.
+  - **Límite de aislamiento:** un entorno virtual (`venv`) separa dependencias de Python, pero **no** ofrece aislamiento de seguridad frente a código arbitrario ejecutado mediante `pickle.load()`. La ejecución segura descansa en la procedencia confiable del artefacto exportado por el equipo y, cuando corresponda, debe ejecutarse bajo permisos restringidos del sistema operativo o en un contenedor/sandbox sin credenciales.
+  - **Límite de integridad local:** los hashes de `manifest_exportacion.json` y las comprobaciones internas de JSON/CSV en [artifacts.py](artifacts.py) verifican consistencia interna frente a los archivos recibidos, pero no sustituyen una referencia de integridad independiente y confiable.
 - En runtime, [artifacts.py](artifacts.py) valida esquema, dimensiones, valores finitos, continuidad de fechas, coherencia entre predicciones y métricas agregadas, y [service.py](service.py) ejecuta la iteración espacio-temporal Kalman de 16 dimensiones en Python estándar para el horizonte fijo de 7 días (`2020-06-04` a `2020-06-10`).
 
 ## Versiones de preparación e instrucciones reproducibles (Windows)
@@ -54,9 +56,9 @@ npm --prefix frontend run test
 pwsh -File scripts/Verify.ps1
 ```
 
-## Resultados de paridad y mediciones locales observadas
+## Resultados de paridad y mediciones locales observadas (autor MD3)
 
-Auditoría ejecutada localmente en Windows con recursos reales en `HM_ARTIFACT_ROOT`:
+> **Alcance:** los valores siguientes corresponden a ejecuciones locales realizadas por Leonardo Vera sobre su copia de los recursos privados en Windows; quedan sujetos a verificación independiente de los artefactos privados por parte de la coordinación antes del cierre final de integración.
 
 - **Paridad de modelo y datos:**
   - `SARIMA_101_011_7.pkl` SHA-256 verificado contra `manifest_exportacion.json` (`5200ea4b...42da45`), orden `(1, 0, 1) x (0, 1, 1, 7)`, `nobs = 623`, serie endógena conciliada con `serie_diaria_y_canales.csv` (`max_abs_diff = 0.0`).

@@ -222,7 +222,18 @@ def test_md3_rejects_tampered_sarima_state(monkeypatch, tmp_path, mutator):
         assert client.post("/api/v1/md3/pronosticar", json={"horizon": 7}).status_code == 503
 
 
-@pytest.mark.parametrize("corruption", ["date_gap", "duplicate_date", "metric_mismatch"])
+@pytest.mark.parametrize(
+    "corruption",
+    [
+        "date_gap",
+        "duplicate_date",
+        "metric_mismatch",
+        "bad_step",
+        "bad_target_date",
+        "uneven_origin_count",
+        "incomplete_evidence_manifest",
+    ],
+)
 def test_md3_rejects_corrupted_csv_evidence(monkeypatch, tmp_path, corruption):
     md3_dir = _build_synthetic_md3_bundle(tmp_path)
     evid_dir = md3_dir / "evidencias"
@@ -238,11 +249,76 @@ def test_md3_rejects_corrupted_csv_evidence(monkeypatch, tmp_path, corruption):
         rows = list(csv.DictReader((evid_dir / "md3_metricas_test.csv").open(encoding="utf-8")))
         rows[0]["mae"] = "1234.5"
         _write_csv(evid_dir / "md3_metricas_test.csv", ["modelo", "mae", "rmse", "sesgo"], rows)
+    elif corruption in ("bad_step", "bad_target_date", "uneven_origin_count"):
+        fields = ["fase", "origen", "objetivo", "paso", "modelo", "observado", "prediccion", "prediccion_bruta"]
+        rows = list(csv.DictReader((evid_dir / "md3_pronosticos_test.csv").open(encoding="utf-8")))
+        if corruption == "bad_step":
+            rows[0]["paso"] = "8"
+        elif corruption == "bad_target_date":
+            # Desplaza objetivo 1 día sin cambiar origen ni paso (rompe objetivo == origen + paso)
+            rows[104]["objetivo"] = "2020-09-17"
+        elif corruption == "uneven_origin_count":
+            # Mueve la primera fila del segundo origen al primero (8 filas en origen 0, 6 en origen 1)
+            rows[7]["origen"] = rows[0]["origen"]
+        _write_csv(evid_dir / "md3_pronosticos_test.csv", fields, rows)
+    elif corruption == "incomplete_evidence_manifest":
+        # Manifiesto de evidencias que omite archivos obligatorios
+        target = evid_dir / "serie_diaria_y_canales.csv"
+        (evid_dir / "manifest_exportacion.json").write_text(
+            json.dumps({
+                "archivos": [{
+                    "ruta": "serie_diaria_y_canales.csv",
+                    "tamano_bytes": target.stat().st_size,
+                    "sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
+                }]
+            }),
+            encoding="utf-8",
+        )
 
     monkeypatch.setenv("HM_ARTIFACT_ROOT", str(tmp_path))
     with TestClient(app) as client:
         assert client.get("/api/v1/health").json()["modules"]["md3"]["available"] is False
         assert client.get("/api/v1/md3/evaluacion").status_code == 503
+
+
+@pytest.mark.parametrize(
+    "malicious_path",
+    [
+        "../escape.pkl",
+        "modelos/../../secret.txt",
+        "/etc/passwd",
+        "C:\\Windows\\System32\\cmd.exe",
+    ],
+)
+def test_prepare_rejects_malicious_manifest_paths(tmp_path, malicious_path):
+    md3_dir = tmp_path / "md3"
+    modelos_dir = md3_dir / "modelos"
+    evid_dir = md3_dir / "evidencias"
+    modelos_dir.mkdir(parents=True)
+    evid_dir.mkdir(parents=True)
+    pkl_bytes = b"not-executed"
+    (modelos_dir / "SARIMA_101_011_7.pkl").write_bytes(pkl_bytes)
+    (evid_dir / "serie_diaria_y_canales.csv").write_text("fecha,registros\n", encoding="utf-8")
+    (md3_dir / "manifest_exportacion.json").write_text(
+        json.dumps({
+            "archivos": [
+                {
+                    "ruta": "modelos/SARIMA_101_011_7.pkl",
+                    "tamano_bytes": len(pkl_bytes),
+                    "sha256": hashlib.sha256(pkl_bytes).hexdigest(),
+                },
+                {
+                    "ruta": malicious_path,
+                    "tamano_bytes": 1,
+                    "sha256": "0" * 64,
+                },
+            ]
+        }),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="Ruta"):
+        prepare_md3(md3_dir, verify_parquet=False)
 
 
 def test_prepare_verify_parquet_fails_when_missing(tmp_path):

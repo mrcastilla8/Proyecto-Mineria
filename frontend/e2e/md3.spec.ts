@@ -46,6 +46,18 @@ for (const size of [
         page.getByRole("heading", { name: "Recuento diario histórico y pronóstico SARIMA a 7 días" }),
       ).toBeVisible();
 
+      // Verificar que la tabla de pronóstico a 7 días muestra valores reales de la API
+      const forecastResp = await request.post("http://127.0.0.1:8000/api/v1/md3/pronosticar", {
+        data: { horizon: 7 },
+      });
+      const forecastJson = await forecastResp.json();
+      const firstForecast = forecastJson.data[0];
+      const fmt2 = new Intl.NumberFormat("es-PE", { maximumFractionDigits: 2 });
+      const forecastTable = page.locator("table", {
+        hasText: "Salida del refit SARIMA_101_011_7",
+      });
+      await expect(forecastTable).toContainText(fmt2.format(firstForecast.value));
+
       // Navegación por pestañas Demostración -> Evaluación
       await page.getByRole("tab", { name: "Evaluación" }).click();
       await expect(
@@ -58,10 +70,29 @@ for (const size of [
         page.getByRole("heading", { name: "3. Diagnóstico de autocorrelación residual (Ljung-Box)" }),
       ).toBeVisible();
 
-      // Verificar que la gráfica de test retrospectivo incluye la serie observada real
+      // Verificar que la gráfica de test retrospectivo incluye la serie observada real y datos reales en su tabla alternativa
+      const evalResp = await request.get("http://127.0.0.1:8000/api/v1/md3/evaluacion");
+      const evalJson = await evalResp.json();
+      const testObsSeries = evalJson.data.series.find(
+        (s: { name: string }) => s.name === "test_retrospectivo_sarima_observado",
+      );
+      const testSarimaSeries = evalJson.data.series.find(
+        (s: { name: string }) => s.name === "test_retrospectivo_sarima_pronosticado",
+      );
+      const fmt3 = new Intl.NumberFormat("es-PE", { maximumFractionDigits: 3 });
+
+      const testChartSection = page.locator("section.panel", {
+        hasText: "Test retrospectivo: observado vs SARIMA y Naive",
+      });
       await expect(
-        page.getByRole("checkbox", { name: "Observado (test retrospectivo)" }),
+        testChartSection.getByRole("checkbox", { name: "Observado (test retrospectivo)" }),
       ).toBeVisible();
+      await testChartSection.locator("details > summary").click();
+      const testAltTable = testChartSection.locator("table");
+      await expect(testAltTable).toContainText(testObsSeries.points[0].date);
+      await expect(testAltTable).toContainText(fmt3.format(testObsSeries.points[0].value));
+      await expect(testAltTable).toContainText(fmt3.format(testSarimaSeries.points[0].value));
+      await expect(testAltTable).toContainText(testObsSeries.points[testObsSeries.points.length - 1].date);
     }
 
     expect(
