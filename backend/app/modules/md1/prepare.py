@@ -5,6 +5,7 @@ import json
 from datetime import timedelta
 from hashlib import file_digest, sha256
 from io import BytesIO
+from math import isclose
 from pathlib import Path
 from shutil import copyfileobj
 from tempfile import TemporaryDirectory
@@ -17,10 +18,12 @@ from .bundle import (
     PAM,
     REPRESENTATIVES,
     RUNTIME_FILES,
+    SENSITIVITY,
     VERSION,
     csv_rows,
     read_bundle,
     rfm_from_row,
+    validate_evidence,
 )
 from .model import FEATURES, FrozenModel
 
@@ -28,6 +31,8 @@ TRANSACTIONS = "transacciones_preparadas.parquet"
 COHORT = "cohorte_rfm.parquet"
 INPUTS = "entrada_y_entorno.json"
 EXPERIMENTS = "estado_experimentos.csv"
+FROZEN_K = "md1_k_congelado.json"
+SELECTION = "md1_seleccion_k.csv"
 TOLERANCE = 1e-12
 
 
@@ -59,8 +64,22 @@ def read_exports(path: Path) -> dict[str, bytes]:
         evidence_files = tuple(name for name in RUNTIME_FILES if name not in model_files)
         return {
             **_export(outer, "HM_MD1_Modelos_PRIVADO.zip", model_files),
-            **_export(outer, "HM_MD1_Evidencias.zip", (*evidence_files, REPRESENTATIVES, INPUTS, EXPERIMENTS)),
+            **_export(outer, "HM_MD1_Evidencias.zip", (*evidence_files, INPUTS, EXPERIMENTS, FROZEN_K, SELECTION)),
         }
+
+
+def check_selection(files: dict[str, bytes]) -> None:
+    """Contraste puntual de MD1-P03. El CSV de sensibilidad omite la partición."""
+    if json.loads(files[FROZEN_K])["k"] != 2:
+        raise ValueError("El k congelado en selección difiere de los modelos")
+    # En esta exportación PAM con tope p99 conserva las asignaciones (ARI = 1).
+    # Su silueta medida en RFM principal debe coincidir con la de selección.
+    (variant,) = [r for r in csv_rows(files[SENSITIVITY]) if r["modelo"] == "PAM" and r["variante"] == "cap99"]
+    (selected,) = [r for r in csv_rows(files[SELECTION]) if r["modelo"] == "PAM" and r["k"] == "2"]
+    if float(variant["ari_vs_principal"]) != 1 or not isclose(
+        float(variant["silueta_rfm_principal"]), float(selected["sil"]), rel_tol=0, abs_tol=TOLERANCE,
+    ):
+        raise ValueError("El control de sensibilidad de PAM difiere de la selección exportada")
 
 
 def reference_cases(files: dict[str, bytes]) -> list[dict]:
@@ -77,9 +96,12 @@ def reference_cases(files: dict[str, bytes]) -> list[dict]:
             for row in rows:
                 rfm = rfm_from_row(row)
                 segment = int(row["grupo"])
-                values = np.array([getattr(rfm, name) for name in FEATURES], dtype=np.float64)
+                values = np.array([getattr(rfm, feature) for feature in FEATURES], dtype=np.float64)
                 values[1:] = np.log1p(values[1:])
                 scaled = (values - arrays["median"]) / arrays["scale"]
+                transform_error = float(np.max(np.abs(model.transform(rfm) - scaled)))
+                if not transform_error <= TOLERANCE:
+                    raise ValueError("La transformación difiere del control numérico")
                 expected = np.linalg.norm(arrays["centers"] - scaled, axis=1)
                 actual = model.classify(rfm)
                 error = max(
@@ -94,6 +116,7 @@ def reference_cases(files: dict[str, bytes]) -> list[dict]:
                     "modelo": name,
                     "segmento_referencia": segment,
                     "rfm": rfm.model_dump(),
+                    "error_transformacion": transform_error,
                     "distancias_numpy": expected.tolist(),
                     "error_absoluto_maximo": error,
                 })
@@ -125,40 +148,42 @@ def _cohort(transactions: Path, output: Path, cases: list[dict], expected_custom
             SELECT min(t_dat) AS first_day, max(t_dat) AS last_day,
                    count(*) AS frecuencia_registros, fsum(price) AS valor_agregado_price,
                    count(*) FILTER (
-                       WHERE customer_id IS NULL OR t_dat IS NULL OR price IS NULL
+                       WHERE customer_id IS NULL OR customer_id = '' OR t_dat IS NULL OR price IS NULL
                        OR NOT isfinite(price) OR price < 0
                    ) AS invalid
             FROM read_parquet(?)
             GROUP BY customer_id
         """, [str(transactions)])
-        customers, records, first, last, invalid = connection.execute("""
-            SELECT count(*), sum(frecuencia_registros), min(first_day), max(last_day), sum(invalid)
+        customers, records, first, last, invalid, total = connection.execute("""
+            SELECT count(*), sum(frecuencia_registros), min(first_day), max(last_day), sum(invalid),
+                   fsum(valor_agregado_price)
             FROM rfm_source
         """).fetchone()
-        if customers != expected_customers or invalid != 0:
+        if customers != expected_customers or invalid != 0 or not customers:
             raise ValueError("La cohorte difiere del conteo validado o contiene registros inválidos")
+        original_count, original_total = connection.execute(
+            "SELECT count(*), fsum(price) FROM read_parquet(?)", [str(transactions)],
+        ).fetchone()
+        if records != original_count or not isclose(total, original_total, rel_tol=TOLERANCE, abs_tol=TOLERANCE):
+            raise ValueError("Las sumas de F y M difieren de las transacciones originales")
 
-        # La fecha de referencia se deduce de los cuatro RFM exportados y de sus
-        # últimas fechas observadas. Se exige una coincidencia común única.
-        candidate_dates = []
+        # Protocolo MD1 §2.1. Los representantes contrastan el corte ya fijado.
+        reference = last + timedelta(days=1)
         for case in cases:
             rfm = case["rfm"]
-            matching_days = connection.execute("""
-                SELECT DISTINCT last_day
-                FROM rfm_source
-                WHERE frecuencia_registros = ? AND abs(valor_agregado_price - ?) <= ?
-            """, [rfm["frecuencia_registros"], rfm["valor_agregado_price"], TOLERANCE]).fetchall()
             recency = rfm["recencia_dias"]
             if recency != int(recency):
                 raise ValueError("La recencia del representante debe ser un número entero de días")
-            candidate_dates.append({
-                day + timedelta(days=int(recency))
-                for (day,) in matching_days if day + timedelta(days=int(recency)) >= last
-            })
-        common_dates = set.intersection(*candidate_dates)
-        if len(common_dates) != 1:
-            raise ValueError("Los representantes no determinan una fecha de referencia RFM única")
-        reference = common_dates.pop()
+            match = connection.execute("""
+                SELECT 1 FROM rfm_source
+                WHERE last_day = ? AND frecuencia_registros = ? AND abs(valor_agregado_price - ?) <= ?
+                LIMIT 1
+            """, [
+                reference - timedelta(days=int(recency)), rfm["frecuencia_registros"],
+                rfm["valor_agregado_price"], TOLERANCE,
+            ]).fetchone()
+            if match is None:
+                raise ValueError("Un representante exportado no aparece en la cohorte con el corte del protocolo")
 
         output_path = output.as_posix().replace("'", "''")
         connection.execute(f"""
@@ -174,11 +199,17 @@ def _cohort(transactions: Path, output: Path, cases: list[dict], expected_custom
         "periodo_inicio": first.isoformat(),
         "periodo_fin": last.isoformat(),
         "fecha_referencia": reference.isoformat(),
+        "filas_invalidas": invalid,
+        "suma_price_origen": original_total,
+        "suma_price_cohorte": total,
+        "representantes_en_cohorte": len(cases),
     }
 
 
 def prepare(dataset_zip: Path, exports_zip: Path, directory: Path) -> dict:
     files = read_exports(exports_zip)
+    validate_evidence(files)
+    check_selection(files)
     cases = reference_cases(files)
     dataset_hash = json.loads(files[INPUTS])["sha256"]["transactions"]
     (rfm_validation,) = [
@@ -189,6 +220,11 @@ def prepare(dataset_zip: Path, exports_zip: Path, directory: Path) -> dict:
         stage = Path(temporary)
         _transaction_source(dataset_zip, stage / TRANSACTIONS, dataset_hash)
         counts = _cohort(stage / TRANSACTIONS, stage / COHORT, cases, int(rfm_validation["detalle"]))
+        if (
+            counts["periodo_inicio"] != "2018-09-20" or counts["periodo_fin"] != "2020-09-22"
+            or counts["registros"] != 31_788_324
+        ):
+            raise ValueError("La ventana o el total de registros difiere del histórico documentado")
         with (stage / COHORT).open("rb") as cohort:
             cohort_digest = file_digest(cohort, "sha256").hexdigest()
         manifest = {
@@ -196,7 +232,8 @@ def prepare(dataset_zip: Path, exports_zip: Path, directory: Path) -> dict:
             **counts,
             "transacciones_sha256": dataset_hash,
             "referencias_verificadas": len(cases),
-            "distancia_error_absoluto_maximo": max(case["error_absoluto_maximo"] for case in cases),
+            "error_transformacion_control_numpy": max(case["error_transformacion"] for case in cases),
+            "error_distancia_control_numpy": max(case["error_absoluto_maximo"] for case in cases),
             "sha256": {**{name: sha256(raw).hexdigest() for name, raw in files.items()}, COHORT: cohort_digest},
         }
         staged_package = stage / PACKAGE
@@ -205,9 +242,7 @@ def prepare(dataset_zip: Path, exports_zip: Path, directory: Path) -> dict:
             for name, raw in files.items():
                 archive.writestr(name, raw)
             archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
-        bundle = read_bundle(staged_package)
-        if any(bundle.model.classify(profile.medians).segment != profile.segment for profile in bundle.profiles.data):
-            raise ValueError("Los dos perfiles medianos deben reproducir sus segmentos para la demostración")
+        read_bundle(staged_package)
         staged_package.replace(directory / PACKAGE)
     return manifest
 

@@ -3,7 +3,7 @@
 from ast import literal_eval
 from dataclasses import dataclass
 from io import BytesIO
-from math import dist, isfinite, log, log1p, prod
+from math import dist, isfinite, log1p, prod
 from struct import unpack
 from zipfile import ZipFile
 
@@ -53,16 +53,19 @@ class FrozenModel:
             raise ValueError("Escala MD1 inválida")
         return cls((centers[:3], centers[3:]), median, scale)
 
-    def classify(self, rfm: RFM) -> Segmentation:
+    def transform(self, rfm: RFM) -> tuple[float, ...]:
         transformed = (
             rfm.recencia_dias,
-            log(1 + rfm.frecuencia_registros),
+            log1p(rfm.frecuencia_registros),
             log1p(rfm.valor_agregado_price),
         )
-        scaled = tuple(
+        return tuple(
             (value - median) / scale
             for value, median, scale in zip(transformed, self.median, self.scale, strict=True)
         )
+
+    def classify(self, rfm: RFM) -> Segmentation:
+        scaled = self.transform(rfm)
         distance_zero, distance_one = (dist(scaled, center) for center in self.centers)
         return Segmentation(
             segment=0 if distance_zero <= distance_one else 1,

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import date
 from hashlib import sha256
 from io import StringIO
+from math import isclose
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -13,7 +14,9 @@ from ...core import contracts as c
 from .model import FEATURES, FrozenModel
 
 PACKAGE = "paquete_md1.zip"
-VERSION = "md1-v1"
+VERSION = "md1-v2"
+FIT_SIZE = 4000
+TEST_SIZE = 2000
 KMEANS = "modelos/kmeans_k2.npz"
 PAM = "modelos/pam_k2.npz"
 MODELS = "modelos/estado_modelos.json"
@@ -22,10 +25,18 @@ RESULTS = "md1_evaluacion_final.csv"
 DECISION = "md1_decision_final.json"
 SENSITIVITY = "md1_sensibilidad.csv"
 REPRESENTATIVES = "md1_representantes_anonimos.csv"
-RUNTIME_FILES = (KMEANS, PAM, MODELS, PROFILES, RESULTS, DECISION, SENSITIVITY)
+RUNTIME_FILES = (KMEANS, PAM, MODELS, PROFILES, RESULTS, DECISION, SENSITIVITY, REPRESENTATIVES)
 
 LABELS = {"KMeans": "K-Means", "PAM": "PAM"}
-VARIANTS = {"raw": "Sin transformación", "cap99": "Tope p99", "rf": "Solo R y F"}
+VARIANTS = {"raw": "F y M sin logaritmo", "cap99": "Tope p99 en F y M", "rf": "Solo R y F"}
+SENSITIVITY_SCORES = (
+    ("ari_vs_principal", "ARI frente a RFM principal"),
+    ("ari_mediana_entre_inicios", "ARI mediano entre inicios"),
+    ("ari_iqr_entre_inicios", "Rango intercuartílico del ARI"),
+    ("silueta_propia", "Silueta en el espacio de la variante"),
+    ("silueta_rfm_principal", "Silueta en el espacio RFM principal"),
+)
+EXAMPLE_UNITS = ("días", "registros", "suma de price")
 SCORES = (
     ("silueta", "Silueta"),
     ("ari_init_test", "ARI entre inicializaciones"),
@@ -56,7 +67,7 @@ class Provenance:
 
     def metadata(
         self, source: str, model: str, unit: str, partition: str, sample_size: int | None = None,
-        limitations: tuple[str, ...] = (),
+        limitations: tuple[str, ...] = (), provisional: bool = False,
     ) -> c.Metadata:
         return c.Metadata(
             model=model,
@@ -69,6 +80,7 @@ class Provenance:
             partition=partition,
             sample_size=sample_size,
             limitations=list(limitations),
+            provisional=provisional,
         )
 
 
@@ -88,15 +100,31 @@ def _score(value: str) -> float:
     return score
 
 
-def _results(files: dict[str, bytes]) -> dict[str, dict[str, str]]:
+def validate_evidence(files: dict[str, bytes]) -> dict[str, dict[str, str]]:
+    state = json.loads(files[MODELS])
+    if (
+        state["objetivo"] != "MD1" or state["estado"] != "PERSISTIDO_REUTILIZABLE"
+        or state["alcance"] != f"muestra_ajuste_{FIT_SIZE}"
+    ):
+        raise ValueError("El alcance de los modelos difiere del ajuste documentado")
+    for name, path in (("KMeans", KMEANS), ("PAM", PAM)):
+        info = state["modelos"][name]
+        if (
+            tuple(info["features"]) != FEATURES or info["kind"] != "main" or info["k"] != 2
+            or info["archivo"] != Path(path).name or info[f"test_reproducible_{TEST_SIZE}"] is not True
+        ):
+            raise ValueError("Modelo, variables o muestra MD1 incompatibles")
     rows = csv_rows(files[RESULTS])
     results = {row["modelo"]: row for row in rows}
     decision = json.loads(files[DECISION])
     if len(rows) != 2 or results.keys() != LABELS.keys() or decision["preferencia"] != "KMeans":
         raise ValueError("La decisión y los modelos evaluados no coinciden")
     references = {row["modelo"]: row for row in decision["test_resultados"]}
-    if decision["k"] != 2 or references.keys() != results.keys():
+    if decision["k"] != 2 or len(decision["test_resultados"]) != 2 or references.keys() != results.keys():
         raise ValueError("La evaluación debe corresponder a k=2 en ambos modelos")
+    profiles = csv_rows(files[PROFILES])
+    if len(profiles) != 4:
+        raise ValueError("Se requieren los dos perfiles de cada algoritmo")
     evaluation_fields = [key for key, _ in SCORES] + ["n_test_referencia", "muestra_ajuste"]
     for model, row in results.items():
         reference = references[model]
@@ -104,8 +132,16 @@ def _results(files: dict[str, bytes]) -> dict[str, dict[str, str]]:
             float(row[name]) != reference[name] for name in evaluation_fields
         ):
             raise ValueError("La evaluación final difiere de la decisión congelada")
-        if int(row["n_test_referencia"]) <= 0 or int(row["muestra_ajuste"]) <= 0:
+        if int(row["n_test_referencia"]) != TEST_SIZE or int(row["muestra_ajuste"]) != FIT_SIZE:
             raise ValueError("Tamaño de muestra inválido en MD1")
+        groups = [p for p in profiles if p["modelo"] == model and p["k"] == "2"]
+        if sorted(p["grupo"] for p in groups) != ["0", "1"] or sum(int(p["n"]) for p in groups) != TEST_SIZE:
+            raise ValueError("Los perfiles difieren del test retenido")
+        if any(int(p["n"]) <= 0 or float(p["proporcion"]) != int(p["n"]) / TEST_SIZE for p in groups):
+            raise ValueError("Proporciones de test incompatibles")
+        weighted = sum(int(p["n"]) * _score(p["silueta"]) for p in groups) / TEST_SIZE
+        if not isclose(weighted, float(row["silueta"]), rel_tol=0, abs_tol=1e-12):
+            raise ValueError("La silueta ponderada por grupo difiere del resultado final")
     return results
 
 
@@ -118,12 +154,6 @@ def _profiles(files: dict[str, bytes], source: Provenance, test_size: int):
         ),
         key=lambda profile: profile.segment,
     )
-    if (
-        [profile.segment for profile in profiles] != [0, 1]
-        or any(profile.count <= 0 for profile in profiles)
-        or sum(profile.count for profile in profiles) != test_size
-    ):
-        raise ValueError("Los perfiles no cubren la muestra retenida de K-Means")
     return c.Scientific[list[c.Profile]](
         data=profiles,
         metadata=source.metadata(
@@ -133,7 +163,38 @@ def _profiles(files: dict[str, bytes], source: Provenance, test_size: int):
     )
 
 
-def _evaluation(files: dict[str, bytes], source: Provenance, results: dict[str, dict[str, str]]):
+def _examples(files: dict[str, bytes], source: Provenance, model: FrozenModel) -> list[c.Metric]:
+    # El contrato v1 admite indicadores con unidad y fuente propias. Las medianas
+    # de /perfiles siguen describiendo exclusivamente a los grupos del test.
+    rows = [row for row in csv_rows(files[REPRESENTATIVES]) if row["modelo"] == "KMeans"]
+    if sorted(row["grupo"] for row in rows) != ["0", "1"]:
+        raise ValueError("Se requiere un representante anónimo por grupo de K-Means")
+    examples = []
+    for row in rows:
+        rfm = rfm_from_row(row)
+        if model.classify(rfm).segment != int(row["grupo"]):
+            raise ValueError("El representante no reproduce su etiqueta publicada por el notebook")
+        case = "A" if row["grupo"] == "0" else "B"
+        for feature, unit in zip(FEATURES, EXAMPLE_UNITS, strict=True):
+            examples.append(c.Metric(
+                name=f"Caso {case} · {feature}", value=getattr(rfm, feature),
+                metadata=source.metadata(
+                    REPRESENTATIVES, "K-Means", unit, "no_aplica", 1,
+                    ("Representante anónimo exportado. El CSV no identifica la partición individual.",),
+                ),
+            ))
+    return examples
+
+
+def _sensitivity_metadata(source: Provenance, model: str, unit: str):
+    return source.metadata(
+        SENSITIVITY, model, unit, "validacion",
+        limitations=("Selección según el protocolo MD1-P03. El CSV no declara la partición ni su tamaño.",),
+        provisional=True,
+    )
+
+
+def _evaluation(files: dict[str, bytes], source: Provenance, results: dict[str, dict[str, str]], model_fit: FrozenModel):
     metrics = []
     for model, label in LABELS.items():
         row = results[model]
@@ -147,15 +208,25 @@ def _evaluation(files: dict[str, bytes], source: Provenance, results: dict[str, 
     seen = set()
     for row in csv_rows(files[SENSITIVITY]):
         model, variant = row["modelo"], row["variante"]
+        if (
+            model not in LABELS or variant not in VARIANTS or (model, variant) in seen
+            or int(row["n_reinicios"]) != 5 or int(row["n_grupos_efectivos"]) != 2
+        ):
+            raise ValueError("Variante, grupos o reinicios incompatibles con MD1-P03")
         seen.add((model, variant))
-        metrics.append(c.Metric(
-            name=f"ARI frente a RFM principal · {VARIANTS[variant]}",
-            value=_score(row["ari_vs_principal"]),
-            metadata=source.metadata(SENSITIVITY, LABELS[model], "ARI", "validacion"),
-        ))
-    if len(metrics) != 12 or seen != {(model, variant) for model in LABELS for variant in VARIANTS}:
+        for key, name in SENSITIVITY_SCORES:
+            score = _score(row[key])
+            if key == "ari_iqr_entre_inicios" and score < 0:
+                raise ValueError("El rango intercuartílico debe ser no negativo")
+            unit = "Silueta" if key.startswith("silueta") else "ARI"
+            metrics.append(c.Metric(
+                name=f"{name} · {VARIANTS[variant]}", value=score,
+                metadata=_sensitivity_metadata(source, LABELS[model], unit),
+            ))
+    if seen != {(model, variant) for model in LABELS for variant in VARIANTS}:
         raise ValueError("Comparación de sensibilidad incompleta")
 
+    metrics.extend(_examples(files, source, model_fit))
     test_size = int(results["KMeans"]["n_test_referencia"])
     fit_size = int(results["KMeans"]["muestra_ajuste"])
     return c.Scientific[c.Evaluation](
@@ -164,9 +235,11 @@ def _evaluation(files: dict[str, bytes], source: Provenance, results: dict[str, 
             notes=[
                 f"K-Means k=2 es el modelo seleccionado. Ajuste con {fit_size:,} y test retenido "
                 f"con {test_size:,} perfiles.".replace(",", " "),
-                "El ARI mide acuerdo entre asignaciones. Sensibilidad compara cada preparación "
-                "con la principal, en la partición de selección.",
-                "Los segmentos describen actividad histórica de los clientes.",
+                "Se evaluaron tres variantes con cinco reinicios y dos grupos por modelo. "
+                "Un ARI cercano a 1 indica mayor acuerdo. Cambiar la preparación puede alterar los grupos.",
+                "K-Means obtuvo mayor silueta. PAM mostró más acuerdo entre inicializaciones, "
+                "pero su ARI de remuestreo quedó más de 0,05 por debajo del de K-Means. "
+                "Esa diferencia supera el margen del protocolo. Los resultados describen estas muestras históricas.",
             ],
         ),
         metadata=source.metadata(DECISION, "K-Means y PAM", "evaluación de segmentación", "test", test_size),
@@ -190,19 +263,15 @@ def read_bundle(path: Path) -> Bundle:
     ):
         raise ValueError("Integridad del paquete MD1 inválida")
 
-    state = json.loads(files[MODELS])
-    if state["estado"] != "PERSISTIDO_REUTILIZABLE" or any(
-        tuple(state["modelos"][name]["features"]) != FEATURES or state["modelos"][name]["kind"] != "main"
-        for name in LABELS
-    ):
-        raise ValueError("Orden de variables o transformación MD1 incompatible")
     model = FrozenModel.from_npz(files[KMEANS])
-    results = _results(files)
+    FrozenModel.from_npz(files[PAM])
+    results = validate_evidence(files)
     profiles = _profiles(files, source, int(results["KMeans"]["n_test_referencia"]))
-    evaluation = _evaluation(files, source, results)
+    evaluation = _evaluation(files, source, results, model)
     model_metadata = source.metadata(
         KMEANS, "K-Means", "distancia euclidiana en espacio escalado", "no_aplica",
-        limitations=("La asignación describe un perfil de actividad histórica.",),
+        limitations=("Las etiquetas se contrastan con representantes exportados. Las distancias se calculan "
+                     "con el NPZ. La exportación no contiene vectores escalados ni distancias de referencia.",),
     )
     return Bundle(
         model, model_metadata, profiles, evaluation,
@@ -211,7 +280,8 @@ def read_bundle(path: Path) -> Bundle:
             source.metadata(PAM, "PAM", "artefacto comparador", "entrenamiento"),
             profiles.metadata,
             source.metadata(RESULTS, "K-Means y PAM", "silueta y ARI", "test", evaluation.metadata.sample_size),
-            source.metadata(SENSITIVITY, "K-Means y PAM", "ARI", "validacion"),
+            _sensitivity_metadata(source, "K-Means y PAM", "ARI y silueta"),
+            source.metadata(REPRESENTATIVES, "K-Means", "dos representantes RFM anónimos", "no_aplica", 2),
             evaluation.metadata,
         ),
     )
