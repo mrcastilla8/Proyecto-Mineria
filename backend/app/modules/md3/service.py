@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import math
 from datetime import date, timedelta
-from typing import Any
 
 from fastapi import HTTPException
 
@@ -18,6 +17,7 @@ from app.modules.md3.artifacts import (
     RESIDUALS_FILENAME,
     RETROSPECTIVE_LIMITATION,
     Md3Bundle,
+    run_kalman_rollout,
 )
 
 FORECAST_START = date(2020, 6, 4)
@@ -35,29 +35,6 @@ def _finite(value: float, label: str) -> float:
     if not math.isfinite(value):
         raise ValueError(f"Valor no finito en {label}")
     return value
-
-
-def _forecast_from_state(state_payload: dict[str, Any], horizon: int) -> list[float]:
-    """Ejecuta la iteración espacio-estado Kalman (Z*x + d, x' = T*x + c)."""
-    design: list[float] = state_payload["design"]
-    transition: list[list[float]] = state_payload["transition"]
-    state_intercept: list[float] = state_payload["state_intercept"]
-    obs_intercept: float = float(state_payload["obs_intercept"])
-    state: list[float] = [float(v) for v in state_payload["predicted_state"]]
-    dim = len(state)
-
-    predictions: list[float] = []
-    for step in range(horizon):
-        y_hat = math.fsum(z * s for z, s in zip(design, state)) + obs_intercept
-        y_hat = _finite(y_hat, f"pronóstico paso {step + 1}")
-        if y_hat < 0:
-            raise ValueError(f"Pronóstico negativo inesperado en paso {step + 1}")
-        predictions.append(y_hat)
-        state = [
-            math.fsum(transition[i][j] * state[j] for j in range(dim)) + state_intercept[i]
-            for i in range(dim)
-        ]
-    return predictions
 
 
 def get_series(bundle: Md3Bundle, start: date | None, end: date | None) -> c.Scientific[list[c.Point]]:
@@ -94,7 +71,7 @@ def get_forecast(bundle: Md3Bundle, horizon: int) -> c.Scientific[list[c.Point]]
     if horizon != 7:
         raise HTTPException(422, "El horizonte admitido es exactamente 7 días")
 
-    values = _forecast_from_state(bundle.state, horizon)
+    values = run_kalman_rollout(bundle.state, horizon)
     points = [
         c.Point(date=FORECAST_START + timedelta(days=idx), value=val)
         for idx, val in enumerate(values)
@@ -128,7 +105,7 @@ def _metric_meta(
     period_start: date,
     period_end: date,
     partition: str,
-    sample_size: int,
+    sample_size: int | None,
     limitations: list[str],
 ) -> c.Metadata:
     return c.Metadata(
@@ -228,7 +205,10 @@ def get_evaluation(bundle: Md3Bundle) -> c.Scientific[c.Evaluation]:
     test_by_model = {row["modelo"]: row for row in bundle.metrics_test}
 
     # 1. Validación cronológica (criterio de selección v3)
-    val_limits = [*BASE_LIMITATIONS, "Evaluación de 15 orígenes rodantes (h=7) usada para elegir el modelo final."]
+    val_limits = [
+        *BASE_LIMITATIONS,
+        "Evaluación de 15 orígenes rodantes semanales (2020-02-14 a 2020-05-22, h=7) usada para elegir el modelo final.",
+    ]
     for model_name in (*CORE_MODELS, *VALIDATION_COMPARATORS):
         row = val_by_model[model_name]
         short = {
@@ -256,8 +236,12 @@ def get_evaluation(bundle: Md3Bundle) -> c.Scientific[c.Evaluation]:
                 )
             )
 
-    # 2. Test retrospectivo (descriptivo, no reajusta selección)
-    test_limits = [*BASE_LIMITATIONS, RETROSPECTIVE_LIMITATION]
+    # 2. Test retrospectivo (15 orígenes rodantes semanales del 2020-06-03 al 2020-09-09)
+    test_limits = [
+        *BASE_LIMITATIONS,
+        RETROSPECTIVE_LIMITATION,
+        "Agrega 15 ventanas rodantes semanales (orígenes 2020-06-03 a 2020-09-09, h=7); origin=None al no corresponder a un origen único.",
+    ]
     for model_name in CORE_MODELS:
         row = test_by_model[model_name]
         short = {"SARIMA_101_011_7": "sarima", "naive": "naive", "ETS_tN_sN_d0": "ets"}[model_name]
@@ -329,7 +313,7 @@ def get_evaluation(bundle: Md3Bundle) -> c.Scientific[c.Evaluation]:
             sha256=bundle.evidence_sha256[FORECAST_TEST_FILENAME],
             period_start=TEST_START,
             period_end=TEST_END,
-            origin=CUTOFF_DATE,
+            origin=None,
             limitations=test_limits,
             include_observed_and_residual=True,
         )
@@ -345,16 +329,17 @@ def get_evaluation(bundle: Md3Bundle) -> c.Scientific[c.Evaluation]:
                 sha256=bundle.evidence_sha256[FORECAST_TEST_FILENAME],
                 period_start=TEST_START,
                 period_end=TEST_END,
-                origin=CUTOFF_DATE,
+                origin=None,
                 limitations=test_limits,
                 include_observed_and_residual=False,
             )
         )
 
     notes = [
-        "Selección congelada en validación (protocolo v3, criterio MAE con tolerancia 1%): SARIMA(1,0,1)(0,1,1,7) con MAE=7,768.402 frente a Naive (7,969.705) y ETS_tN_sN_d0 (8,074.413).",
+        "Selección congelada aplicando únicamente MAE de validación (protocolo v3, tolerancia 1%): SARIMA(1,0,1)(0,1,1,7) con MAE=7,768.402 frente a Naive (7,969.705) y ETS_tN_sN_d0 (8,074.413).",
         "El refit persistido cubre 623 días (2018-09-20 a 2020-06-03) y es independiente de los 15 modelos por origen evaluados en ventanas rodantes de 7 días.",
         "La evaluación en test (2020-06-04 a 2020-09-16, MAE=7,493.826, RMSE=12,175.868, sesgo=-236.131) es retrospectiva: ya había sido inspeccionada antes de la revisión v3 y no reajusta la elección.",
+        "Cada métrica y serie conserva su partición independiente (validacion, test_retrospectivo o desarrollo) para no mezclar ventanas temporales.",
         "La variable objetivo es el recuento diario de registros de transacciones; los modelos no incorporan promociones, inventario ni ventas monetarias.",
     ]
 
@@ -365,11 +350,15 @@ def get_evaluation(bundle: Md3Bundle) -> c.Scientific[c.Evaluation]:
         source="hm-md3-evidencia-semana12",
         sha256=bundle.evidence_sha256[METRICS_TEST_FILENAME],
         unit="registros diarios",
-        period_start=VAL_START,
+        period_start=bundle.daily_series[0].date,
         period_end=TEST_END,
-        partition="test_retrospectivo",
-        sample_size=105,
-        limitations=[*BASE_LIMITATIONS, RETROSPECTIVE_LIMITATION],
+        partition="no_aplica",
+        sample_size=None,
+        limitations=[
+            *BASE_LIMITATIONS,
+            RETROSPECTIVE_LIMITATION,
+            "Contenedor compuesto de métricas y series con particiones independientes (desarrollo, validacion y test_retrospectivo).",
+        ],
         provisional=False,
     )
     return c.Scientific[c.Evaluation](data=evaluation, metadata=root_meta)

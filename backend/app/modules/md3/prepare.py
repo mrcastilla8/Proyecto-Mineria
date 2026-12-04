@@ -1,9 +1,14 @@
 """Auditoría y preparación offline segura de artefactos MD3.
 
-Deserializa `SARIMA_101_011_7.pkl` en un paso aislado (fuera del runtime API),
-verifica integridad SHA-256 contra `manifest_exportacion.json`, comprueba paridad
-exacta de pronóstico a 7 días y exporta el estado espacio-temporal sin pickle
-(`md3_sarima_state.json`) en la carpeta privada configurada por `HM_ARTIFACT_ROOT`.
+Procedencia y procedimiento aislado:
+- Los artefactos privados (`SARIMA_101_011_7.pkl` y evidencias) proceden del
+  entrenamiento offline del equipo (Grupo 2, protocolo MD3_v3, Python 3.13.18 /
+  statsmodels 0.15.0) y nunca se versionan ni se deserializan en FastAPI.
+- Este módulo debe ejecutarse únicamente en un entorno aislado de confianza con
+  `requirements-preparation.txt`. El hash SHA-256 del manifiesto verifica
+  integridad respecto a la exportación original, pero no garantiza seguridad
+  intrínseca de `pickle`; por ello se valida el manifiesto antes de abrir el
+  `.pkl` y se exporta un estado puramente numérico (`md3_sarima_state.json`).
 """
 from __future__ import annotations
 
@@ -11,17 +16,27 @@ import argparse
 import csv
 import hashlib
 import json
+import math
 import pickle
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from app.core.settings import module_path
 
+SERIES_START_DATE = "2018-09-20"
 CUTOFF_DATE = "2020-06-03"
+EXPECTED_FREQUENCY = "D"
+EXPECTED_ORDER = (1, 0, 1)
+EXPECTED_SEASONAL_ORDER = (0, 1, 1, 7)
 NOBS_EXPECTED = 623
 HORIZON = 7
+FORECAST_DATES = [
+    (date.fromisoformat(CUTOFF_DATE) + timedelta(days=step)).isoformat()
+    for step in range(1, HORIZON + 1)
+]
 TOLERANCE = 1e-9
+SARIMA_MANIFEST_KEY = "modelos/SARIMA_101_011_7.pkl"
 
 
 def sha256_file(path: Path) -> str:
@@ -64,13 +79,28 @@ def resolve_md3_paths(root: Path) -> dict[str, Path]:
 
 
 def _verify_manifest_hashes(paths: dict[str, Path]) -> dict[str, str]:
+    if not paths["manifest"].is_file():
+        raise FileNotFoundError("Falta manifest_exportacion.json para verificar procedencia antes de deserializar")
+
     manifest = json.loads(paths["manifest"].read_text(encoding="utf-8"))
-    recorded = {entry["ruta"]: entry["sha256"] for entry in manifest["archivos"]}
+    entries = manifest.get("archivos")
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("manifest_exportacion.json no contiene entradas válidas")
+
+    recorded = {entry["ruta"]: entry for entry in entries}
+    if SARIMA_MANIFEST_KEY not in recorded:
+        raise ValueError(f"{SARIMA_MANIFEST_KEY} no está incluido en manifest_exportacion.json")
+
     verified: dict[str, str] = {}
-    for rel_path, expected_sha in recorded.items():
+    for rel_path, entry in recorded.items():
         candidate = paths["model_base"] / rel_path
         if not candidate.is_file():
             raise FileNotFoundError(f"Falta archivo declarado en manifiesto: {rel_path}")
+        expected_size = int(entry["tamano_bytes"])
+        actual_size = candidate.stat().st_size
+        if actual_size != expected_size:
+            raise ValueError(f"Tamaño inválido para {rel_path}: {actual_size} != {expected_size}")
+        expected_sha = str(entry["sha256"])
         actual_sha = sha256_file(candidate)
         if actual_sha != expected_sha:
             raise ValueError(f"SHA-256 inválido para {rel_path}: {actual_sha} != {expected_sha}")
@@ -78,7 +108,51 @@ def _verify_manifest_hashes(paths: dict[str, Path]) -> dict[str, str]:
     return verified
 
 
-def _extract_sarima_state(pkl_path: Path, expected_csv: Path) -> dict[str, Any]:
+def _load_and_verify_daily_series(series_csv: Path, baseline_json: Path) -> list[float]:
+    with series_csv.open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+
+    admissible_dates: list[date] = []
+    admissible_values: list[float] = []
+    cutoff = date.fromisoformat(CUTOFF_DATE)
+    for row in rows:
+        d = date.fromisoformat(row["fecha"])
+        val = float(row["registros"])
+        if not math.isfinite(val) or val < 0:
+            raise ValueError(f"Valor inválido en serie diaria para {d}")
+        if d <= cutoff:
+            admissible_dates.append(d)
+            admissible_values.append(val)
+
+    if len(admissible_dates) != NOBS_EXPECTED:
+        raise ValueError(f"Observaciones admisibles esperadas={NOBS_EXPECTED}, encontradas={len(admissible_dates)}")
+    if admissible_dates[0].isoformat() != SERIES_START_DATE or admissible_dates[-1].isoformat() != CUTOFF_DATE:
+        raise ValueError(
+            f"Rango de serie incompatible: {admissible_dates[0]}..{admissible_dates[-1]}"
+        )
+    for prev, curr in zip(admissible_dates, admissible_dates[1:]):
+        if (curr - prev) != timedelta(days=1):
+            raise ValueError(f"Brecha o duplicado de frecuencia diaria entre {prev} y {curr}")
+
+    if baseline_json.is_file():
+        baseline = json.loads(baseline_json.read_text(encoding="utf-8"))
+        if baseline.get("fecha_ultimo_registro_entrenamiento") != CUTOFF_DATE:
+            raise ValueError("Corte de baseline_estado.json no coincide con 2020-06-03")
+        if int(baseline.get("n_dias_entrenamiento", -1)) != NOBS_EXPECTED:
+            raise ValueError("n_dias_entrenamiento de baseline_estado.json no coincide con 623")
+        last_28 = [float(v) for v in baseline.get("ultimos_28_registros", [])]
+        if len(last_28) != 28 or last_28 != admissible_values[-28:]:
+            raise ValueError("Los últimos 28 días de baseline_estado.json no concilian con la serie diaria")
+
+    return admissible_values
+
+
+def _extract_sarima_state(
+    pkl_path: Path,
+    expected_csv: Path,
+    admissible_values: list[float],
+) -> dict[str, Any]:
+    # Deserialización aislada tras validar tamaño y SHA-256 en manifest_exportacion.json.
     with pkl_path.open("rb") as handle:
         result = pickle.load(handle)
 
@@ -86,7 +160,24 @@ def _extract_sarima_state(pkl_path: Path, expected_csv: Path) -> dict[str, Any]:
     if nobs != NOBS_EXPECTED:
         raise ValueError(f"nobs inesperado en SARIMA: {nobs} != {NOBS_EXPECTED}")
 
+    order = tuple(int(x) for x in result.model.order)
+    seasonal_order = tuple(int(x) for x in result.model.seasonal_order)
+    trend = getattr(result.model, "trend", None)
+    if order != EXPECTED_ORDER:
+        raise ValueError(f"Orden SARIMA inesperado: {order} != {EXPECTED_ORDER}")
+    if seasonal_order != EXPECTED_SEASONAL_ORDER:
+        raise ValueError(f"Orden estacional SARIMA inesperado: {seasonal_order} != {EXPECTED_SEASONAL_ORDER}")
+    if trend not in ("n", None):
+        raise ValueError(f"Tendencia SARIMA inesperada: {trend}")
+
+    endog = [float(x) for x in result.model.endog[:, 0]]
+    if len(endog) != NOBS_EXPECTED or max(abs(a - b) for a, b in zip(endog, admissible_values)) > TOLERANCE:
+        raise ValueError("La serie endógena del Pickle SARIMA no concilia con los 623 días de serie_diaria_y_canales.csv")
+
     fc_statsmodels = [float(x) for x in result.forecast(steps=HORIZON)]
+    if len(fc_statsmodels) != HORIZON or any(not math.isfinite(v) or v < 0 for v in fc_statsmodels):
+        raise ValueError("Pronóstico SARIMA inválido o no finito")
+
     ssm = result.model.ssm
     transition = [[float(v) for v in row] for row in ssm["transition", :, :, 0]]
     design = [float(v) for v in ssm["design", 0, :, 0]]
@@ -98,10 +189,10 @@ def _extract_sarima_state(pkl_path: Path, expected_csv: Path) -> dict[str, Any]:
     state = list(predicted_state)
     rollout: list[float] = []
     for _ in range(HORIZON):
-        y_hat = sum(z * s for z, s in zip(design, state)) + obs_intercept
+        y_hat = math.fsum(z * s for z, s in zip(design, state)) + obs_intercept
         rollout.append(y_hat)
         state = [
-            sum(t_row[j] * state[j] for j in range(len(state))) + state_intercept[i]
+            math.fsum(t_row[j] * state[j] for j in range(len(state))) + state_intercept[i]
             for i, t_row in enumerate(transition)
         ]
 
@@ -110,13 +201,22 @@ def _extract_sarima_state(pkl_path: Path, expected_csv: Path) -> dict[str, Any]:
         raise ValueError(f"Desviación estado-espacio excede tolerancia: {max_diff_ssm}")
 
     with expected_csv.open(encoding="utf-8", newline="") as handle:
-        csv_rows = [
-            row
-            for row in csv.DictReader(handle)
-            if row["modelo"] == "SARIMA_101_011_7" and row["origen"] == CUTOFF_DATE
-        ]
+        csv_rows = sorted(
+            (
+                row
+                for row in csv.DictReader(handle)
+                if row["modelo"] == "SARIMA_101_011_7" and row["origen"] == CUTOFF_DATE
+            ),
+            key=lambda r: int(r["paso"]),
+        )
     if len(csv_rows) != HORIZON:
         raise ValueError(f"Se esperaban {HORIZON} filas de contraste en {expected_csv.name}")
+
+    csv_dates = [row["objetivo"] for row in csv_rows]
+    csv_steps = [int(row["paso"]) for row in csv_rows]
+    if csv_dates != FORECAST_DATES or csv_steps != list(range(1, HORIZON + 1)):
+        raise ValueError(f"Fechas o pasos de pronóstico inesperados: {csv_dates} / {csv_steps}")
+
     csv_preds = [float(row["prediccion"]) for row in csv_rows]
     max_diff_csv = max(abs(a - b) for a, b in zip(rollout, csv_preds))
     if max_diff_csv > TOLERANCE:
@@ -125,7 +225,12 @@ def _extract_sarima_state(pkl_path: Path, expected_csv: Path) -> dict[str, Any]:
     return {
         "model": "SARIMA_101_011_7",
         "artifact_version": "md3-v3-refit-623",
+        "order": list(order),
+        "seasonal_order": list(seasonal_order),
+        "frequency": EXPECTED_FREQUENCY,
+        "series_start": SERIES_START_DATE,
         "cutoff_date": CUTOFF_DATE,
+        "forecast_dates": FORECAST_DATES,
         "nobs": nobs,
         "horizon": HORIZON,
         "param_names": list(result.model.param_names),
@@ -142,10 +247,12 @@ def _extract_sarima_state(pkl_path: Path, expected_csv: Path) -> dict[str, Any]:
     }
 
 
-def _verify_parquet_if_requested(root: Path, series_csv: Path) -> bool:
+def _verify_parquet_required(root: Path, series_csv: Path) -> bool:
     parquet_path = root / "dataset" / "transacciones_preparadas.parquet"
     if not parquet_path.is_file():
-        return False
+        raise FileNotFoundError(
+            "Se solicitó --verify-parquet pero no existe dataset/transacciones_preparadas.parquet en md3"
+        )
     import duckdb  # type: ignore[import-not-found]
 
     con = duckdb.connect()
@@ -165,15 +272,34 @@ def prepare_md3(root: Path | None = None, *, verify_parquet: bool = False) -> Pa
     if resolved_root is None:
         raise RuntimeError("HM_ARTIFACT_ROOT no está configurado")
 
+    if verify_parquet:
+        parquet_path = resolved_root / "dataset" / "transacciones_preparadas.parquet"
+        if not parquet_path.is_file():
+            raise FileNotFoundError(
+                "Se solicitó --verify-parquet pero no existe dataset/transacciones_preparadas.parquet en md3"
+            )
+
     paths = resolve_md3_paths(resolved_root)
     verified_hashes = _verify_manifest_hashes(paths)
-    state_payload = _extract_sarima_state(paths["sarima_pkl"], paths["evid_dir"] / "md3_pronosticos_test.csv")
-    parquet_checked = _verify_parquet_if_requested(resolved_root, paths["evid_dir"] / "serie_diaria_y_canales.csv") if verify_parquet else False
+    admissible_values = _load_and_verify_daily_series(
+        paths["evid_dir"] / "serie_diaria_y_canales.csv",
+        paths["baseline_estado"],
+    )
+    state_payload = _extract_sarima_state(
+        paths["sarima_pkl"],
+        paths["evid_dir"] / "md3_pronosticos_test.csv",
+        admissible_values,
+    )
+    parquet_checked = (
+        _verify_parquet_required(resolved_root, paths["evid_dir"] / "serie_diaria_y_canales.csv")
+        if verify_parquet
+        else False
+    )
 
     bundle = {
         "schema_version": "md3-state-1.0",
         "generated_utc": datetime.now(timezone.utc).isoformat(),
-        "source_pkl_sha256": verified_hashes["modelos/SARIMA_101_011_7.pkl"],
+        "source_pkl_sha256": verified_hashes[SARIMA_MANIFEST_KEY],
         "verified_manifest_hashes": verified_hashes,
         "parquet_reconciled": parquet_checked,
         **state_payload,
@@ -184,7 +310,11 @@ def prepare_md3(root: Path | None = None, *, verify_parquet: bool = False) -> Pa
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Prepara y audita el artefacto MD3 sin pickle en runtime.")
-    parser.add_argument("--verify-parquet", action="store_true", help="Concilia transacciones_preparadas.parquet con serie_diaria_y_canales.csv")
+    parser.add_argument(
+        "--verify-parquet",
+        action="store_true",
+        help="Concilia transacciones_preparadas.parquet con serie_diaria_y_canales.csv (falla si falta el Parquet)",
+    )
     args = parser.parse_args()
     out = prepare_md3(verify_parquet=args.verify_parquet)
     print(f"Artefacto MD3 preparado y verificado en: {out}")
