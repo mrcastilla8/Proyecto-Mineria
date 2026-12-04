@@ -28,6 +28,8 @@ EXPECTED_SEASONAL_ORDER = [0, 1, 1, 7]
 EXPECTED_FORECAST_DATES = [
     (CUTOFF_DATE + timedelta(days=step)).isoformat() for step in range(1, 8)
 ]
+EXPECTED_VAL_ORIGINS = [date(2020, 2, 14) + timedelta(days=7 * w) for w in range(15)]
+EXPECTED_TEST_ORIGINS = [date(2020, 6, 3) + timedelta(days=7 * w) for w in range(15)]
 SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
 PARITY_TOLERANCE = 1e-9
 METRIC_TOLERANCE = 1e-6
@@ -341,8 +343,11 @@ class Md3ArtifactStore:
 
         return normalized_state
 
-    def _validate_daily_series(self, series_rows: list[dict[str, str]]) -> list[c.Point]:
+    def _validate_daily_series(
+        self, series_rows: list[dict[str, str]]
+    ) -> tuple[list[c.Point], dict[date, float]]:
         all_dates: list[date] = []
+        series_by_date: dict[date, float] = {}
         admissible: list[c.Point] = []
         for row in series_rows:
             if "fecha" not in row or "registros" not in row:
@@ -352,6 +357,7 @@ class Md3ArtifactStore:
             if val < 0:
                 raise ValueError(f"Registro negativo en serie diaria para {d}")
             all_dates.append(d)
+            series_by_date[d] = val
             if d <= CUTOFF_DATE:
                 admissible.append(c.Point(date=d, value=val))
 
@@ -365,7 +371,7 @@ class Md3ArtifactStore:
             raise ValueError(f"Serie admisible requiere {EXPECTED_NOBS} días, tiene {len(admissible)}")
         if admissible[0].date != SERIES_START_DATE or admissible[-1].date != CUTOFF_DATE:
             raise ValueError("Rango admisible de la serie diaria incompatible")
-        return admissible
+        return admissible, series_by_date
 
     def _validate_forecasts_and_metrics(
         self,
@@ -375,6 +381,8 @@ class Md3ArtifactStore:
         summary_model_col: str,
         required_models: tuple[str, ...],
         expected_phase: str,
+        expected_origins: list[date],
+        series_by_date: dict[date, float],
     ) -> None:
         by_model: dict[str, list[dict[str, str]]] = {}
         for row in forecast_rows:
@@ -401,8 +409,8 @@ class Md3ArtifactStore:
             for r in mrows:
                 orig = date.fromisoformat(r["origen"])
                 by_origin.setdefault(orig, []).append(r)
-            if len(by_origin) != 15:
-                raise ValueError(f"Se esperaban 15 orígenes rodantes para {model} ({expected_phase})")
+            if sorted(by_origin.keys()) != expected_origins:
+                raise ValueError(f"Orígenes rodantes no coinciden con las fechas congeladas para {model} ({expected_phase})")
 
             for orig, orows in by_origin.items():
                 if len(orows) != 7:
@@ -422,10 +430,17 @@ class Md3ArtifactStore:
 
             errors: list[float] = []
             for r in mrows:
+                target_date = date.fromisoformat(r["objetivo"])
                 obs = _finite_float(float(r["observado"]), f"{model} observado")
                 pred = _finite_float(float(r["prediccion"]), f"{model} prediccion")
                 if obs < 0 or pred < 0:
                     raise ValueError(f"Valores negativos en pronóstico de {model}")
+                if target_date not in series_by_date:
+                    raise ValueError(f"Fecha objetivo {target_date} ausente en serie_diaria_y_canales.csv")
+                if abs(obs - series_by_date[target_date]) > PARITY_TOLERANCE:
+                    raise ValueError(
+                        f"Observado inconsistente con serie_diaria_y_canales.csv para {model} en {target_date}"
+                    )
                 errors.append(obs - pred)
 
             if model in summary_by_model:
@@ -474,7 +489,7 @@ class Md3ArtifactStore:
         self._verify_evidence_manifest(evid_dir, evidence_sha256)
 
         series_rows = self._read_csv(evid_dir / SERIES_FILENAME)
-        admissible = self._validate_daily_series(series_rows)
+        admissible, series_by_date = self._validate_daily_series(series_rows)
 
         ranking_val = self._read_csv(evid_dir / RANKING_VAL_FILENAME)
         metrics_test = self._read_csv(evid_dir / METRICS_TEST_FILENAME)
@@ -488,6 +503,8 @@ class Md3ArtifactStore:
             summary_model_col="name",
             required_models=("SARIMA_101_011_7", "ETS_tN_sN_d0"),
             expected_phase="validacion",
+            expected_origins=EXPECTED_VAL_ORIGINS,
+            series_by_date=series_by_date,
         )
         self._validate_forecasts_and_metrics(
             forecasts_test,
@@ -495,6 +512,8 @@ class Md3ArtifactStore:
             summary_model_col="modelo",
             required_models=("SARIMA_101_011_7", "naive", "ETS_tN_sN_d0"),
             expected_phase="test",
+            expected_origins=EXPECTED_TEST_ORIGINS,
+            series_by_date=series_by_date,
         )
         self._validate_residuals(residuals_diag)
 

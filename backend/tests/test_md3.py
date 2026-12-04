@@ -37,11 +37,11 @@ def _build_synthetic_md3_bundle(base_dir: Path) -> Path:
     evid_dir = md3_dir / "evidencias"
     evid_dir.mkdir(parents=True, exist_ok=True)
 
-    # Serie diaria continua de 623 días (2018-09-20 .. 2020-06-03)
+    # Serie diaria continua de 734 días (2018-09-20 .. 2020-09-22) para cubrir desarrollo, validación y test
     start = date(2018, 9, 20)
     series_rows = [
         {"fecha": (start + timedelta(days=i)).isoformat(), "registros": 100.0, "canal_1": 50, "canal_2": 50}
-        for i in range(623)
+        for i in range(734)
     ]
     _write_csv(evid_dir / "serie_diaria_y_canales.csv", ["fecha", "registros", "canal_1", "canal_2"], series_rows)
 
@@ -231,6 +231,8 @@ def test_md3_rejects_tampered_sarima_state(monkeypatch, tmp_path, mutator):
         "bad_step",
         "bad_target_date",
         "uneven_origin_count",
+        "shifted_origins",
+        "observed_mismatch",
         "incomplete_evidence_manifest",
     ],
 )
@@ -249,7 +251,7 @@ def test_md3_rejects_corrupted_csv_evidence(monkeypatch, tmp_path, corruption):
         rows = list(csv.DictReader((evid_dir / "md3_metricas_test.csv").open(encoding="utf-8")))
         rows[0]["mae"] = "1234.5"
         _write_csv(evid_dir / "md3_metricas_test.csv", ["modelo", "mae", "rmse", "sesgo"], rows)
-    elif corruption in ("bad_step", "bad_target_date", "uneven_origin_count"):
+    elif corruption in ("bad_step", "bad_target_date", "uneven_origin_count", "shifted_origins"):
         fields = ["fase", "origen", "objetivo", "paso", "modelo", "observado", "prediccion", "prediccion_bruta"]
         rows = list(csv.DictReader((evid_dir / "md3_pronosticos_test.csv").open(encoding="utf-8")))
         if corruption == "bad_step":
@@ -260,7 +262,24 @@ def test_md3_rejects_corrupted_csv_evidence(monkeypatch, tmp_path, corruption):
         elif corruption == "uneven_origin_count":
             # Mueve la primera fila del segundo origen al primero (8 filas en origen 0, 6 en origen 1)
             rows[7]["origen"] = rows[0]["origen"]
+        elif corruption == "shifted_origins":
+            # Desplaza las 15 ventanas +1 día manteniendo pasos 1..7, objetivo=origen+paso y métricas idénticas
+            for r in rows:
+                r["origen"] = (date.fromisoformat(r["origen"]) + timedelta(days=1)).isoformat()
+                r["objetivo"] = (date.fromisoformat(r["objetivo"]) + timedelta(days=1)).isoformat()
         _write_csv(evid_dir / "md3_pronosticos_test.csv", fields, rows)
+    elif corruption == "observed_mismatch":
+        # Altera un observado en test y ajusta las métricas agregadas para aislar la comprobación contra serie_diaria
+        fields = ["fase", "origen", "objetivo", "paso", "modelo", "observado", "prediccion", "prediccion_bruta"]
+        rows = list(csv.DictReader((evid_dir / "md3_pronosticos_test.csv").open(encoding="utf-8")))
+        rows[0]["observado"] = "205.0"
+        _write_csv(evid_dir / "md3_pronosticos_test.csv", fields, rows)
+        m_rows = list(csv.DictReader((evid_dir / "md3_metricas_test.csv").open(encoding="utf-8")))
+        sarima_errs = [float(r["observado"]) - float(r["prediccion"]) for r in rows if r["modelo"] == "SARIMA_101_011_7"]
+        m_rows[0]["mae"] = str(sum(abs(e) for e in sarima_errs) / len(sarima_errs))
+        m_rows[0]["rmse"] = str(math.sqrt(sum(e * e for e in sarima_errs) / len(sarima_errs)))
+        m_rows[0]["sesgo"] = str(sum(sarima_errs) / len(sarima_errs))
+        _write_csv(evid_dir / "md3_metricas_test.csv", ["modelo", "mae", "rmse", "sesgo"], m_rows)
     elif corruption == "incomplete_evidence_manifest":
         # Manifiesto de evidencias que omite archivos obligatorios
         target = evid_dir / "serie_diaria_y_canales.csv"
