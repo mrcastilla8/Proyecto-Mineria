@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  TEST_EVALUATION_SERIES_NAMES,
+  VAL_EVALUATION_SERIES_NAMES,
   buildDemoChartData,
   buildEvaluationChartData,
   extractComparisonRows,
@@ -38,12 +40,49 @@ describe("Utilidades de MD3", () => {
     expect(series[1].values).toEqual([null, null, 48296.88, 47337.25]);
   });
 
+  it("construye la gráfica de test retrospectivo incluyendo la serie observada real", () => {
+    const input: EvaluationSeriesDto[] = [
+      {
+        name: "test_retrospectivo_sarima_observado",
+        kind: "observado",
+        origin: null,
+        points: [{ date: "2020-06-04", value: 50470 }],
+        metadata: { ...baseMeta, partition: "test_retrospectivo" },
+      },
+      {
+        name: "test_retrospectivo_sarima_pronosticado",
+        kind: "pronosticado",
+        origin: null,
+        points: [{ date: "2020-06-04", value: 48296.88 }],
+        metadata: { ...baseMeta, partition: "test_retrospectivo" },
+      },
+      {
+        name: "test_retrospectivo_naive_pronosticado",
+        kind: "pronosticado",
+        origin: null,
+        points: [{ date: "2020-06-04", value: 53187 }],
+        metadata: { ...baseMeta, partition: "test_retrospectivo", model: "naive" },
+      },
+    ];
+    expect(TEST_EVALUATION_SERIES_NAMES).toContain("test_retrospectivo_sarima_observado");
+    expect(VAL_EVALUATION_SERIES_NAMES).toContain("validacion_sarima_observado");
+
+    const result = buildEvaluationChartData(input, [...TEST_EVALUATION_SERIES_NAMES], {
+      test_retrospectivo_sarima_observado: "Observado (test retrospectivo)",
+      test_retrospectivo_sarima_pronosticado: "Pronóstico SARIMA",
+      test_retrospectivo_naive_pronosticado: "Pronóstico Naive",
+    });
+    expect(result.series).toHaveLength(3);
+    expect(result.series[0].name).toBe("Observado (test retrospectivo)");
+    expect(result.series[0].values).toEqual([50470]);
+  });
+
   it("construye series de evaluación preservando residuos negativos", () => {
     const input: EvaluationSeriesDto[] = [
       {
         name: "test_retrospectivo_sarima_residuo",
         kind: "residuo",
-        origin: "2020-06-03",
+        origin: null,
         points: [{ date: "2020-06-05", value: -2867.25 }],
         metadata: { ...baseMeta, partition: "test_retrospectivo" },
       },

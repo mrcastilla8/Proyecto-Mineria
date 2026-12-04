@@ -25,12 +25,26 @@ for (const size of [
       ).toBeVisible();
       await expect(page.getByText("SARIMA(1,0,1)(0,1,1,7)").first()).toBeVisible();
 
-      // Interacción analítica útil: cambiar rango visible del histórico
+      // Procedencias separadas para histórico (desarrollo) y pronóstico (test retrospectivo)
+      await expect(
+        page.getByRole("heading", { name: "Procedencia del histórico observado" }),
+      ).toBeVisible();
+      await expect(
+        page.getByRole("heading", { name: "Procedencia del pronóstico SARIMA" }),
+      ).toBeVisible();
+
+      // Interacción analítica útil: cambiar rango visible sin volver a la pantalla de carga global
       await page.getByRole("button", { name: "Últimos 90 días" }).click();
       await expect(page.getByRole("button", { name: "Últimos 90 días" })).toHaveAttribute(
         "aria-pressed",
         "true",
       );
+      await expect(
+        page.getByText("Cargando serie histórica y pronóstico SARIMA"),
+      ).toHaveCount(0);
+      await expect(
+        page.getByRole("heading", { name: "Recuento diario histórico y pronóstico SARIMA a 7 días" }),
+      ).toBeVisible();
 
       // Navegación por pestañas Demostración -> Evaluación
       await page.getByRole("tab", { name: "Evaluación" }).click();
@@ -42,6 +56,11 @@ for (const size of [
       ).toBeVisible();
       await expect(
         page.getByRole("heading", { name: "3. Diagnóstico de autocorrelación residual (Ljung-Box)" }),
+      ).toBeVisible();
+
+      // Verificar que la gráfica de test retrospectivo incluye la serie observada real
+      await expect(
+        page.getByRole("checkbox", { name: "Observado (test retrospectivo)" }),
       ).toBeVisible();
     }
 

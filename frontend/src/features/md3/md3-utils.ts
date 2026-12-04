@@ -10,6 +10,17 @@ export type HistoryRangeKey = "90d" | "180d" | "all";
 
 export const CUTOFF_ISO = "2020-06-03";
 
+export const VAL_EVALUATION_SERIES_NAMES = [
+  "validacion_sarima_observado",
+  "validacion_sarima_pronosticado",
+] as const;
+
+export const TEST_EVALUATION_SERIES_NAMES = [
+  "test_retrospectivo_sarima_observado",
+  "test_retrospectivo_sarima_pronosticado",
+  "test_retrospectivo_naive_pronosticado",
+] as const;
+
 export const RANGE_OPTIONS: { key: HistoryRangeKey; label: string; start?: string }[] = [
   { key: "90d", label: "Últimos 90 días", start: "2020-03-06" },
   { key: "180d", label: "Últimos 180 días", start: "2019-12-07" },

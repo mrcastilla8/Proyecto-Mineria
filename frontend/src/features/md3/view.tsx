@@ -13,6 +13,8 @@ import { useQuery } from "@/lib/use-query";
 import {
   CUTOFF_ISO,
   RANGE_OPTIONS,
+  TEST_EVALUATION_SERIES_NAMES,
+  VAL_EVALUATION_SERIES_NAMES,
   buildDemoChartData,
   buildEvaluationChartData,
   extractComparisonRows,
@@ -63,6 +65,9 @@ function ComparisonTable({
 export default function Md3View() {
   const [rangeKey, setRangeKey] = useState<HistoryRangeKey>("180d");
   const [retryToken, setRetryToken] = useState(0);
+  const [cachedSeries, setCachedSeries] = useState<Awaited<
+    ReturnType<typeof api.md3.series>
+  > | null>(null);
 
   const selectedRange = useMemo(
     () => RANGE_OPTIONS.find((item) => item.key === rangeKey) ?? RANGE_OPTIONS[1],
@@ -70,14 +75,16 @@ export default function Md3View() {
   );
 
   const loadSeries = useCallback(
-    (signal: AbortSignal) => {
+    async (signal: AbortSignal) => {
       void retryToken;
-      return api.md3.series(
+      const result = await api.md3.series(
         selectedRange.start
           ? { start: selectedRange.start, end: CUTOFF_ISO }
           : { end: CUTOFF_ISO },
         { signal },
       );
+      if (!signal.aborted) setCachedSeries(result);
+      return result;
     },
     [selectedRange, retryToken],
   );
@@ -102,31 +109,46 @@ export default function Md3View() {
   const forecastQuery = useQuery(loadForecast);
   const evaluationQuery = useQuery(loadEvaluation);
 
+  const activeSeries =
+    seriesQuery.status === "ready" ? seriesQuery.data : cachedSeries;
+  const isUpdatingSeries =
+    seriesQuery.status === "loading" && cachedSeries !== null;
+
   const demoChart = useMemo(() => {
-    if (seriesQuery.status !== "ready" || forecastQuery.status !== "ready") {
+    if (!activeSeries || forecastQuery.status !== "ready") {
       return null;
     }
-    return buildDemoChartData(seriesQuery.data.data, forecastQuery.data.data);
-  }, [seriesQuery, forecastQuery]);
+    return buildDemoChartData(activeSeries.data, forecastQuery.data.data);
+  }, [activeSeries, forecastQuery]);
 
   const demoMetadata = useMemo(() => {
-    if (seriesQuery.status !== "ready" || forecastQuery.status !== "ready") {
+    if (!activeSeries || forecastQuery.status !== "ready") {
       return null;
     }
     return {
-      ...forecastQuery.data.metadata,
-      period_start: seriesQuery.data.metadata.period_start,
+      model: `${activeSeries.metadata.model} + ${forecastQuery.data.metadata.model}`,
+      artifact_version: forecastQuery.data.metadata.artifact_version,
+      source: "hm-md3-serie-diaria-y-sarima-refit",
+      sha256: forecastQuery.data.metadata.sha256,
+      unit: forecastQuery.data.metadata.unit,
+      period_start: activeSeries.metadata.period_start,
       period_end: forecastQuery.data.metadata.period_end,
-      sample_size:
-        seriesQuery.data.data.length + forecastQuery.data.data.length,
+      partition: "no_aplica" as const,
+      sample_size: null,
+      limitations: [
+        `Histórico observado (partición desarrollo, hasta ${CUTOFF_ISO}, n=${activeSeries.data.length}).`,
+        `Pronóstico puntual a 7 días (partición test retrospectivo, 2020-06-04 a 2020-06-10, n=${forecastQuery.data.data.length}).`,
+        "Las particiones y procedencias completas de ambas series se detallan por separado debajo del gráfico.",
+      ],
+      provisional: false,
     };
-  }, [seriesQuery, forecastQuery]);
+  }, [activeSeries, forecastQuery]);
 
   const valChart = useMemo(() => {
     if (evaluationQuery.status !== "ready") return null;
     return buildEvaluationChartData(
       evaluationQuery.data.data.series ?? [],
-      ["validacion_sarima_observado", "validacion_sarima_pronosticado"],
+      [...VAL_EVALUATION_SERIES_NAMES],
       {
         validacion_sarima_observado: "Observado (validación)",
         validacion_sarima_pronosticado: "Pronóstico SARIMA (15 orígenes)",
@@ -138,13 +160,9 @@ export default function Md3View() {
     if (evaluationQuery.status !== "ready") return null;
     return buildEvaluationChartData(
       evaluationQuery.data.data.series ?? [],
-      [
-        "test_retrospectivo_observado",
-        "test_retrospectivo_sarima_pronosticado",
-        "test_retrospectivo_naive_pronosticado",
-      ],
+      [...TEST_EVALUATION_SERIES_NAMES],
       {
-        test_retrospectivo_observado: "Observado (test retrospectivo)",
+        test_retrospectivo_sarima_observado: "Observado (test retrospectivo)",
         test_retrospectivo_sarima_pronosticado: "Pronóstico SARIMA",
         test_retrospectivo_naive_pronosticado: "Pronóstico Naive",
       },
@@ -229,7 +247,7 @@ export default function Md3View() {
   }
 
   if (
-    seriesQuery.status !== "ready" ||
+    !activeSeries ||
     forecastQuery.status !== "ready" ||
     evaluationQuery.status !== "ready" ||
     !demoChart ||
@@ -295,6 +313,11 @@ export default function Md3View() {
                 Solo ajusta el rango visual del histórico previo al corte; el
                 origen de entrenamiento ({isoDate(CUTOFF_ISO)}) permanece fijo.
               </p>
+              {isUpdatingSeries && (
+                <p className="metadata mt-2 mb-0" role="status" aria-live="polite">
+                  Actualizando ventana histórica...
+                </p>
+              )}
             </Panel>
 
             <ScientificChart
@@ -304,6 +327,15 @@ export default function Md3View() {
               series={demoChart.series}
               metadata={demoMetadata}
             />
+
+            <div className="grid gap-4 md:grid-cols-2">
+              <Panel title="Procedencia del histórico observado">
+                <Provenance metadata={activeSeries.metadata} />
+              </Panel>
+              <Panel title="Procedencia del pronóstico SARIMA">
+                <Provenance metadata={forecastQuery.data.metadata} />
+              </Panel>
+            </div>
           </div>
 
           <div className="grid gap-4 content-start">
@@ -386,9 +418,11 @@ export default function Md3View() {
     <div className="grid gap-6">
         <Panel title="1. Validación cronológica (criterio de selección v3)">
           <p className="metadata mt-0 mb-4">
-            Elección realizada exclusivamente sobre 15 orígenes rodantes (105
-            predicciones, horizonte 7 días) antes de consultar test. Regla: MAE
-            mínimo con desempate del 1% por simplicidad.
+            Elección congelada aplicando exclusivamente MAE de validación sobre
+            15 orígenes rodantes (105 predicciones, horizonte 7 días) con
+            desempate del 1% por simplicidad. Según el protocolo v3, el test ya
+            había sido inspeccionado previamente (evaluación retrospectiva) y no
+            se utilizó para ajustar la selección.
           </p>
           <ComparisonTable
             caption="Ranking de validación (15 orígenes rodantes · n=105)"
