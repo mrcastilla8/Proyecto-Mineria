@@ -4,6 +4,7 @@ from importlib import import_module
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query
+from starlette.concurrency import run_in_threadpool
 
 from . import contracts as c
 from .provider import Provider
@@ -33,7 +34,10 @@ def statuses():
 
 async def invoke(module, operation, arguments=None):
     provider = providers.get(module)
-    if provider is None or not provider.status().available:
+    if provider is None:
+        raise HTTPException(503, "Módulo no disponible")
+    status = await run_in_threadpool(provider.status)
+    if not status.available:
         raise HTTPException(503, "Módulo no disponible")
     return await provider.invoke(operation, arguments or {})
 
