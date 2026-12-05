@@ -8,7 +8,9 @@ import gzip
 import json
 import math
 import os
+import sys
 import time
+import types
 import importlib.util
 from pathlib import Path
 
@@ -925,7 +927,7 @@ def test_strict_scientific_identity_rejects_incompatible_model_and_unverified_al
 
 
 def test_evaluation_rejects_duplicate_missing_inconsistent_d_and_count_mismatch(monkeypatch, tmp_path):
-    """Regresión MD4-AUD-13: rechaza duplicados, modelos faltantes, D inconsistente y conteos rotos."""
+    """Regresión MD4-AUD-14: rechaza duplicados, modelos faltantes, D inconsistente y conteos rotos."""
     cases = ["duplicate_model", "missing_model", "inconsistent_d", "count_mismatch"]
     for case in cases:
         case_root = tmp_path / case
@@ -1011,7 +1013,12 @@ def test_provider_recovers_after_fixing_artifacts_without_changing_env(monkeypat
 
 
 def test_http_cold_start_blocks_event_loop_via_sync_routes_status_while_warm_does_not(monkeypatch, tmp_path):
-    """Regresión AUD-18 / AUD-12: documenta el bloqueo en frío por routes.py y el progreso HTTP en caliente."""
+    """Regresión AUD-18 / AUD-12: reproduce el bloqueo actual de routes.py:36 en frío y progreso en caliente.
+
+    Nota de coordinación: el aserto `cold_probe_elapsed >= 0.20` verifica la reproducción actual mientras
+    `backend/app/core/routes.py` llame síncronamente a `provider.status()`; deberá actualizarse junto con
+    el cambio coordinado en `routes.py` para exigir `cold_probe_elapsed < 0.20` (sin bloqueo en frío).
+    """
     import app.modules.md4.provider as provider_mod
 
     _write_synthetic_md4_bundle(tmp_path)
@@ -1121,3 +1128,96 @@ def test_parquet_crosscheck_marks_omitted_explicitly_when_pyarrow_unavailable(mo
     assert result["compared_columns"] == []
     assert result["comparable_columns_expected"] == list(PARQUET_DIRECT_COLUMNS)
     assert result["derived_catalog_columns"] == list(CATALOG_DERIVED_COLUMNS)
+
+
+def test_parquet_crosscheck_requires_all_five_direct_columns_and_detects_mismatch(monkeypatch, tmp_path):
+    """Regresión AUD-20: exige las 5 columnas directas obligatorias y rechaza Parquet/catálogo incompleto o divergente."""
+    pq_state: dict[str, dict[str, list]] = {"data": {}}
+
+    class _FakeColumn:
+        def __init__(self, values: list):
+            self._values = values
+
+        def to_pylist(self) -> list:
+            return list(self._values)
+
+    class _FakeTable:
+        def __init__(self, data: dict[str, list]):
+            self._data = data
+            self.num_rows = len(next(iter(data.values()), []))
+
+        def __getitem__(self, col: str) -> _FakeColumn:
+            return _FakeColumn(self._data[col])
+
+    class _FakeSchema:
+        def __init__(self, names: list[str]):
+            self.names = names
+
+    fake_pa = types.ModuleType("pyarrow")
+    fake_pq = types.ModuleType("pyarrow.parquet")
+    fake_pq.read_schema = lambda _path: _FakeSchema(list(pq_state["data"].keys()))  # type: ignore[attr-defined]
+    fake_pq.read_table = lambda _path, columns=None: _FakeTable(  # type: ignore[attr-defined]
+        {c: pq_state["data"][c] for c in (columns or pq_state["data"].keys())}
+    )
+    fake_pa.parquet = fake_pq  # type: ignore[attr-defined]
+
+    real_find_spec = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name, package=None: object() if name == "pyarrow" else real_find_spec(name, package),
+    )
+    monkeypatch.setitem(sys.modules, "pyarrow", fake_pa)
+    monkeypatch.setitem(sys.modules, "pyarrow.parquet", fake_pq)
+
+    cat_full = tmp_path / "catalogo_full.csv.gz"
+    with gzip.open(cat_full, mode="wt", encoding="utf-8", newline="") as fh:
+        fh.write("article_id,product_code,prod_name,product_type_name,product_group_name,descripcion_normalizada,fila_texto_unico\n")
+        fh.write("0108775015,108775,Strap top,Vest top,Garment Upper body,Jersey top,0\n")
+        fh.write("0108775044,108775,Strap top B,Vest top,Garment Upper body,Ribbed top,1\n")
+
+    pq_dummy = tmp_path / "articles_preparado.parquet"
+    pq_dummy.write_bytes(b"PAR1synthetic")
+
+    # 1. Parquet sin product_code/prod_name/product_group_name debe rechazarse (AUD-20).
+    for missing_col in ("product_code", "prod_name", "product_group_name"):
+        base_pq = {
+            "article_id": ["0108775015", "0108775044"],
+            "product_code": [108775, 108775],
+            "prod_name": ["Strap top", "Strap top B"],
+            "product_type_name": ["Vest top", "Vest top"],
+            "product_group_name": ["Garment Upper body", "Garment Upper body"],
+        }
+        del base_pq[missing_col]
+        pq_state["data"] = base_pq
+        with pytest.raises(MD4ArtifactCorruptedError, match="Columnas obligatorias ausentes"):
+            verify_catalog_against_parquet(cat_full, pq_dummy)
+
+    # 2. Catálogo incompleto frente a Parquet completo debe rechazarse.
+    pq_state["data"] = {
+        "article_id": ["0108775015", "0108775044"],
+        "product_code": [108775, 108775],
+        "prod_name": ["Strap top", "Strap top B"],
+        "product_type_name": ["Vest top", "Vest top"],
+        "product_group_name": ["Garment Upper body", "Garment Upper body"],
+    }
+    cat_incomplete = tmp_path / "catalogo_incomplete.csv.gz"
+    with gzip.open(cat_incomplete, mode="wt", encoding="utf-8", newline="") as fh:
+        fh.write("article_id,product_type_name,descripcion_normalizada,fila_texto_unico\n")
+        fh.write("0108775015,Vest top,Jersey top,0\n")
+        fh.write("0108775044,Vest top,Ribbed top,1\n")
+    with pytest.raises(MD4ArtifactCorruptedError, match="Columnas obligatorias ausentes"):
+        verify_catalog_against_parquet(cat_incomplete, pq_dummy)
+
+    # 3. Divergencia de valor en prod_name debe rechazarse.
+    pq_state["data"]["prod_name"] = ["Strap top", "Otro nombre"]
+    with pytest.raises(MD4ArtifactCorruptedError, match="Desalineación en columna 'prod_name'"):
+        verify_catalog_against_parquet(cat_full, pq_dummy)
+
+    # 4. Coincidencia exacta en las 5 columnas aprueba con verified_exact_pyarrow.
+    pq_state["data"]["prod_name"] = ["Strap top", "Strap top B"]
+    ok = verify_catalog_against_parquet(cat_full, pq_dummy)
+    assert ok["status"] == "verified_exact_pyarrow"
+    assert ok["executed"] is True
+    assert ok["compared_columns"] == list(PARQUET_DIRECT_COLUMNS)
+    assert ok["rows_checked"] == 2

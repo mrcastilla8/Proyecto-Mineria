@@ -648,11 +648,14 @@ def verify_catalog_against_parquet(catalog_path: Path, parquet_path: Path) -> di
     with _open_csv_text(catalog_path) as fh:
         reader = csv.DictReader(fh)
         cat_cols = set(reader.fieldnames or [])
-        comparable = [c for c in PARQUET_DIRECT_COLUMNS if c in pq_cols and c in cat_cols]
-        if "article_id" not in comparable or "product_type_name" not in comparable:
+        missing_pq = [c for c in PARQUET_DIRECT_COLUMNS if c not in pq_cols]
+        missing_cat = [c for c in PARQUET_DIRECT_COLUMNS if c not in cat_cols]
+        if missing_pq or missing_cat:
             raise MD4ArtifactCorruptedError(
-                "Columnas mínimas article_id/product_type_name ausentes para contrastar Parquet y catálogo"
+                "Columnas obligatorias ausentes para verificación exacta contra Parquet "
+                f"(faltan en Parquet: {missing_pq}; faltan en catálogo: {missing_cat})"
             )
+        comparable = list(PARQUET_DIRECT_COLUMNS)
         cat_rows = list(reader)
 
     table = pq.read_table(parquet_path, columns=comparable)
