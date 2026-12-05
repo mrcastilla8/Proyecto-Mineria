@@ -9,6 +9,7 @@ import json
 import math
 import os
 import sys
+import threading
 import time
 import types
 import importlib.util
@@ -1012,62 +1013,85 @@ def test_provider_recovers_after_fixing_artifacts_without_changing_env(monkeypat
         provider.reset()
 
 
-def test_http_cold_start_blocks_event_loop_via_sync_routes_status_while_warm_does_not(monkeypatch, tmp_path):
-    """Regresión AUD-18 / AUD-12: reproduce el bloqueo actual de routes.py:36 en frío y progreso en caliente.
-
-    Nota de coordinación: el aserto `cold_probe_elapsed >= 0.20` verifica la reproducción actual mientras
-    `backend/app/core/routes.py` llame síncronamente a `provider.status()`; deberá actualizarse junto con
-    el cambio coordinado en `routes.py` para exigir `cold_probe_elapsed < 0.20` (sin bloqueo en frío).
-    """
+def test_http_cold_start_and_warm_requests_do_not_block_event_loop(monkeypatch, tmp_path):
+    """Regresión AUD-18 / AUD-12: ni la carga en frío vía routes.py ni consultas en caliente bloquean el event loop."""
     import app.modules.md4.provider as provider_mod
 
     _write_synthetic_md4_bundle(tmp_path)
     monkeypatch.setenv("HM_ARTIFACT_ROOT", str(tmp_path))
     previous_providers = dict(routes.providers)
     routes.providers["md4"] = provider
+    routes.providers.pop("md1", None)
     provider.configure_for_test(invariants=None, require_manifest=True)
 
     original_audit = provider_mod.audit_md4_artifacts
+    cold_started = threading.Event()
+    release_cold = threading.Event()
+    cold_released_before_timeout = False
+    warm_started = threading.Event()
+    release_warm = threading.Event()
+    warm_released_before_timeout = False
 
     def slow_cold_audit(*args, **kwargs):
-        time.sleep(0.25)
+        nonlocal cold_released_before_timeout
+        cold_started.set()
+        cold_released_before_timeout = release_cold.wait(timeout=2.0)
         return original_audit(*args, **kwargs)
 
     try:
-        # 1. Arranque en frío: routes.invoke() llama a provider.status() de forma síncrona antes del executor.
+        # 1. Arranque en frío sin precarga: routes.invoke() delega provider.status en run_in_threadpool.
         monkeypatch.setattr(provider_mod, "audit_md4_artifacts", slow_cold_audit)
 
         async def run_cold_scenario():
+            cold_order: list[str] = []
             transport = httpx.ASGITransport(app=app)
             async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
                 t0 = time.perf_counter()
 
                 async def trigger_cold():
                     res = await client.get("/api/v1/md4/articulos")
+                    cold_order.append("cold")
                     return res, time.perf_counter() - t0
 
                 async def light_probe():
-                    await asyncio.sleep(0.01)
-                    res = await client.get("/api/v1/manifest")
-                    return res, time.perf_counter() - t0
+                    while not cold_started.is_set():
+                        if time.perf_counter() - t0 > 2.0:
+                            raise TimeoutError("La carga inicial no inició en el threadpool")
+                        await asyncio.sleep(0.005)
+                    res_openapi = await client.get("/openapi.json")
+                    res_missing_mod = await client.get("/api/v1/md1/perfiles")
+                    light_elapsed = time.perf_counter() - t0
+                    cold_order.append("light")
+                    release_cold.set()
+                    return res_openapi, res_missing_mod, light_elapsed
 
                 cold_task = asyncio.create_task(trigger_cold())
                 probe_task = asyncio.create_task(light_probe())
-                return await asyncio.gather(cold_task, probe_task)
+                (res_cold, cold_elapsed), (res_openapi, res_missing_mod, light_elapsed) = await asyncio.gather(
+                    cold_task, probe_task
+                )
+                return cold_order, res_cold, cold_elapsed, res_openapi, res_missing_mod, light_elapsed
 
-        (res_cold, _cold_elapsed), (res_probe, cold_probe_elapsed) = asyncio.run(run_cold_scenario())
+        cold_order, res_cold, cold_elapsed, res_openapi, res_missing_mod, light_elapsed = asyncio.run(
+            run_cold_scenario()
+        )
+        assert cold_released_before_timeout is True
         assert res_cold.status_code == 200
-        assert res_probe.status_code == 200
-        assert cold_probe_elapsed >= 0.20
+        assert res_openapi.status_code == 200
+        assert res_missing_mod.status_code == 503
+        assert cold_order == ["light", "cold"]
+        assert light_elapsed < cold_elapsed
 
-        # 2. Estado caliente (preinicializado): provider.status() retorna en caché y /evaluacion progresa antes que /similares.
+        # 2. Estado caliente (ya inicializado): /evaluacion progresa mientras /similares corre en executor.
         monkeypatch.setattr(provider_mod, "audit_md4_artifacts", original_audit)
         state = provider._state
         assert state is not None
         original_find = state.engine.find_similar
 
         def slow_warm_find(article_id: str, *, top_k: int = 5):
-            time.sleep(0.25)
+            nonlocal warm_released_before_timeout
+            warm_started.set()
+            warm_released_before_timeout = release_warm.wait(timeout=2.0)
             return original_find(article_id, top_k=top_k)
 
         monkeypatch.setattr(state.engine, "find_similar", slow_warm_find)
@@ -1084,10 +1108,15 @@ def test_http_cold_start_blocks_event_loop_via_sync_routes_status_while_warm_doe
                     return res, time.perf_counter() - t0
 
                 async def run_fast_http():
-                    await asyncio.sleep(0.02)
+                    while not warm_started.is_set():
+                        if time.perf_counter() - t0 > 2.0:
+                            raise TimeoutError("La consulta de similitud no inició en el executor")
+                        await asyncio.sleep(0.005)
                     res = await client.get("/api/v1/md4/evaluacion")
+                    fast_elapsed = time.perf_counter() - t0
                     order.append("fast")
-                    return res, time.perf_counter() - t0
+                    release_warm.set()
+                    return res, fast_elapsed
 
                 slow_task = asyncio.create_task(run_slow_http())
                 fast_task = asyncio.create_task(run_fast_http())
@@ -1095,11 +1124,14 @@ def test_http_cold_start_blocks_event_loop_via_sync_routes_status_while_warm_doe
                 return order, res_slow, slow_elapsed, res_fast, fast_elapsed
 
         order, res_slow, slow_elapsed, res_fast, fast_elapsed = asyncio.run(run_warm_scenario())
+        assert warm_released_before_timeout is True
         assert res_slow.status_code == 200
         assert res_fast.status_code == 200
         assert order == ["fast", "slow"]
         assert fast_elapsed < slow_elapsed
     finally:
+        release_cold.set()
+        release_warm.set()
         provider.reset()
         routes.providers.clear()
         routes.providers.update(previous_providers)
