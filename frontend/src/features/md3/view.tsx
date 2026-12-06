@@ -375,33 +375,6 @@ export default function Md3View() {
             </Panel>
           </div>
         </div>
-
-        <section aria-label="Resumen de selección en validación">
-          <h2>Resumen de selección por validación cronológica</h2>
-          <div className="grid gap-4 md:grid-cols-3">
-            {valSarimaMae && (
-              <Metric
-                label="MAE validación · SARIMA"
-                value={valSarimaMae.value}
-                metadata={valSarimaMae.metadata}
-              />
-            )}
-            {valNaiveMae && (
-              <Metric
-                label="MAE validación · Naive"
-                value={valNaiveMae.value}
-                metadata={valNaiveMae.metadata}
-              />
-            )}
-            {valEtsMae && (
-              <Metric
-                label="MAE validación · ETS"
-                value={valEtsMae.value}
-                metadata={valEtsMae.metadata}
-              />
-            )}
-          </div>
-        </section>
       </div>
   );
 

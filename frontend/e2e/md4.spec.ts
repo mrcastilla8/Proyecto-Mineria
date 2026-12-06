@@ -455,6 +455,12 @@ test.describe("MD4 Similitud semántica", () => {
       await demoTab.focus();
       await page.keyboard.press("ArrowRight");
       await expect(page.getByText("Comparación de coincidencia de tipo en Top-5 (muestra de 150 artículos)")).toBeVisible({ timeout: 10000 });
+      const typeMatchChart = page.locator("section.panel", { hasText: "Coincidencia de tipo en Top-5 por modelo" });
+      await expect(typeMatchChart).toBeVisible();
+      await typeMatchChart.locator("details > summary").click();
+      await expect(typeMatchChart.locator("table")).toContainText("SBERT");
+      await expect(typeMatchChart.locator("table")).toContainText("LSA");
+      await expect(typeMatchChart.locator("table")).toContainText("TF-IDF");
       await page.getByText("Ver métricas completas y fuentes").click();
       const summaryTable = page.getByRole("table", { name: /Métricas verificadas de recuperación top-5 por modelo/ });
       await expect(summaryTable.getByText("TCTipo@5 (mismo tipo)")).toHaveCount(3);

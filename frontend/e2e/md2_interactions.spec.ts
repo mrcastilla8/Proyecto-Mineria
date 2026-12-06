@@ -88,6 +88,7 @@ test.describe("MD2 interacciones", () => {
     await page.getByRole("button", { name: "Swimsuit + Swimwear bottom → Dress" }).click();
     await expect(page.getByText(/0[.,]142\s*%/).first()).toBeVisible();
 
+    await page.getByText("Ver gráfico comparativo de las 5 reglas").click();
     await page.getByRole("button", { name: "Confianza (%)" }).click();
     await expect(page.getByRole("heading", { name: /Comparación de confianza \(%\) en top reglas/i })).toBeVisible();
 
@@ -96,7 +97,7 @@ test.describe("MD2 interacciones", () => {
 
     await page.getByRole("tab", { name: "Evaluación" }).click();
     await expect(page.getByText("Reglas congeladas persistentes en test")).toBeVisible();
-    await page.getByText("Ver estabilidad Jaccard, umbrales y comparación metodológica").click();
+    await page.getByText("Ver estabilidad Jaccard, sensibilidad, umbrales y comparación metodológica").click();
     await expect(page.getByText(/EVALUACION_INCOMPLETA/)).toBeVisible();
   });
 });

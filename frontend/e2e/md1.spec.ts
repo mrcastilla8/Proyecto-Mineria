@@ -63,7 +63,7 @@ test("MD1 clasifica ambos perfiles reales y abre su evaluación", async ({ page,
   await expect(page.getByRole("tooltip")).toContainText(String(profiles[0].medians.valor_agregado_price));
   await amount.click();
   await expect(amount).toHaveText(String(profiles[0].medians.valor_agregado_price));
-  await page.getByRole("spinbutton", { name: "Compras registradas (frecuencia)" }).fill("0");
+  await page.getByRole("spinbutton", { name: "Registros de artículos (frecuencia)" }).fill("0");
   await classify.click();
   await expect(page.getByRole("alert").filter({ hasText: "como mínimo uno" })).toBeVisible();
   expect((await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()).violations).toEqual([]);

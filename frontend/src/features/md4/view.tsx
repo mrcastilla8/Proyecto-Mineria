@@ -156,12 +156,23 @@ export default function Md4SimilarityView() {
     setSimilarityState({ status: "loading", articleId: article.article_id });
 
     try {
-      const response = await api.md4.similar(
-        { article_id: article.article_id, top_k: 5 },
-        { signal }
-      );
+      const [response, catalogMatch] = await Promise.all([
+        api.md4.similar(
+          { article_id: article.article_id, top_k: 5 },
+          { signal }
+        ),
+        article.description
+          ? Promise.resolve(null)
+          : api.md4.articles({ q: article.article_id, limit: 1 }, { signal }),
+      ]);
       if (!tracker.isCurrent(requestId, response.data.origin)) {
         return;
+      }
+      const fullArticle = catalogMatch?.data.items.find(
+        item => item.article_id === article.article_id
+      );
+      if (fullArticle) {
+        setSelectedArticle(fullArticle);
       }
       setSimilarityState({
         status: "ready",

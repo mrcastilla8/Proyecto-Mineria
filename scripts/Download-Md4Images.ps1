@@ -21,7 +21,31 @@ if (-not $CandidatesPath) {
     $CandidatesPath = Join-Path $md4Root "selected_candidates.json"
 }
 if (-not (Test-Path $CandidatesPath)) {
-    throw "No se encontró el archivo de candidatos: $CandidatesPath"
+    Write-Output "Reconstruyendo $CandidatesPath desde el catálogo y motor SBERT local..."
+    $apiBase = "http://127.0.0.1:8000/api/v1/md4"
+    $types = @("Trousers", "Dress", "Sweater", "Jacket", "Shirt", "T-shirt", "Skirt", "Coat", "Sneakers")
+    $cases = [System.Collections.Generic.List[object]]::new()
+    $seen = [System.Collections.Generic.HashSet[string]]::new()
+
+    $a0 = (Invoke-RestMethod "$apiBase/articulos?q=0503569028&limit=1").data.items[0]
+    $d0 = (Invoke-RestMethod -Method Post "$apiBase/similares" -ContentType "application/json" -Body '{"article_id":"0503569028","top_k":5}').data
+    [void]$seen.Add("0503569028")
+    $cases.Add([PSCustomObject]@{ article_id = "0503569028"; name = $a0.name; product_type_name = $a0.product_type_name; neighbors = @($d0.neighbors | ForEach-Object { $_.article.article_id }) })
+
+    foreach ($pt in $types) {
+        $items = (Invoke-RestMethod "$apiBase/articulos?product_type_name=$([uri]::EscapeDataString($pt))&limit=5").data.items
+        foreach ($it in $items) {
+            if ($seen.Contains($it.article_id)) { continue }
+            $sim = (Invoke-RestMethod -Method Post "$apiBase/similares" -ContentType "application/json" -Body (@{ article_id = $it.article_id; top_k = 5 } | ConvertTo-Json)).data
+            if ($sim.neighbors.Count -eq 5) {
+                [void]$seen.Add($it.article_id)
+                $cases.Add([PSCustomObject]@{ article_id = $it.article_id; name = $it.name; product_type_name = $it.product_type_name; neighbors = @($sim.neighbors | ForEach-Object { $_.article.article_id }) })
+                break
+            }
+        }
+    }
+    $allIds = @($cases | ForEach-Object { @($_.article_id) + $_.neighbors } | Select-Object -Unique | Sort-Object)
+    [PSCustomObject]@{ cases = $cases; all_article_ids = $allIds } | ConvertTo-Json -Depth 5 | Set-Content -Path $CandidatesPath -Encoding UTF8
 }
 
 $data = Get-Content -Path $CandidatesPath -Raw -Encoding UTF8 | ConvertFrom-Json

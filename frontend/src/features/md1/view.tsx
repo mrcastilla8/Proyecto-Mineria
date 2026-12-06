@@ -24,8 +24,8 @@ type Result =
   | { status: "error" | "unavailable"; message: string };
 
 const fields = [
-  { key: "recencia_dias", label: "Días desde la última compra (recencia)", title: "Recencia", unit: "días", step: "any" },
-  { key: "frecuencia_registros", label: "Compras registradas (frecuencia)", title: "Frecuencia", unit: "registros", step: "1" },
+  { key: "recencia_dias", label: "Días desde el último registro (recencia)", title: "Recencia", unit: "días", step: "any" },
+  { key: "frecuencia_registros", label: "Registros de artículos (frecuencia)", title: "Frecuencia", unit: "registros", step: "1" },
   { key: "valor_agregado_price", label: "Valor acumulado de price (sin moneda validada)", title: "Valor agregado", unit: "price", step: "any" },
 ] as const;
 async function loadModule(signal: AbortSignal) {

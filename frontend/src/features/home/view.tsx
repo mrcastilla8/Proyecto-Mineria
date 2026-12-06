@@ -32,7 +32,7 @@ const OBJECTIVES = [
     id: "md3",
     number: "03",
     href: "/pronostico",
-    title: "Pronóstico de demanda",
+    title: "Pronóstico de actividad histórica",
     question: "¿Cómo evolucionó el volumen de registros?",
     summary: "Explora la serie diaria histórica y la proyección de siete días de 2020.",
   },
@@ -42,7 +42,7 @@ const OBJECTIVES = [
     href: "/similitud",
     title: "Similitud entre prendas",
     question: "¿Qué prendas se parecen según sus descripciones?",
-    summary: "Encuentra los cinco artículos más cercanos por texto y fotografía real.",
+    summary: "Compara descripciones textuales con SBERT para hallar los cinco artículos más cercanos.",
   },
 ] as const;
 

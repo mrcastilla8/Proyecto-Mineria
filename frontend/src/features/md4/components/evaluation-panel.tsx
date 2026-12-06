@@ -81,24 +81,31 @@ export function EvaluationPanel() {
 
   const chartGroups = groupEvaluationMetrics(evaluation, metadata);
 
-  // Extraer coincidencia de tipo en Top-5 (0.66, 0.54, 0.50) para comparación visual sencilla
-  const modelOrder = ["SBERT", "LSA", "TFIDF"] as const;
+  // Extraer coincidencia de tipo en Top-5 (TCTipo@5) desde la respuesta real del API
+  const modelOrder = ["SBERT", "LSA", "TF-IDF"] as const;
   const typeMatchValues = modelOrder.map(m => {
     const found = evaluation.metrics.find(item => {
       const parsed = parseMetricLabel(item);
-      return parsed.model === m && parsed.metricName.toLowerCase().includes("tipo");
+      return parsed.model === m && parsed.metricName.includes("TCTipo@5");
     });
     return found ? Number((found.value * 100).toFixed(1)) : null;
   });
-  const hasTypeMatch = typeMatchValues.every(v => v !== null);
+  const hasTypeMatch = typeMatchValues.every((v): v is number => v !== null);
 
   return (
     <div className="grid gap-6">
       <Panel title="Comparación de coincidencia de tipo en Top-5 (muestra de 150 artículos)">
-        <p className="text-sm text-foreground mb-2">
-          <strong>SBERT</strong> obtuvo la mayor coincidencia de tipo de prenda en la muestra evaluada
-          (<strong>66 %</strong> frente a <strong>54 %</strong> con LSA y <strong>50 %</strong> con TF-IDF).
-        </p>
+        {hasTypeMatch ? (
+          <p className="text-sm text-foreground mb-2">
+            <strong>SBERT</strong> obtuvo la mayor coincidencia de tipo de prenda en la muestra evaluada
+            (<strong>{typeMatchValues[0]} %</strong> frente a <strong>{typeMatchValues[1]} %</strong> con LSA y{" "}
+            <strong>{typeMatchValues[2]} %</strong> con TF-IDF).
+          </p>
+        ) : (
+          <p className="text-sm text-muted mb-2">
+            Comparación de coincidencia de tipo de prenda en Top-5 sobre la muestra evaluada.
+          </p>
+        )}
         <p className="text-xs text-muted m-0">
           Proporciones medidas sobre una muestra de 150 artículos; no representan porcentajes de precisión general ni preferencia humana. Determinados indicadores de esta evaluación son provisionales.
         </p>

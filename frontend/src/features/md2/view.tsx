@@ -324,36 +324,38 @@ export default function MD2View() {
                   </div>
                 </Panel>
 
-                <Panel title="Magnitud visualizada en gráfico (eje único)">
-                  <div className="flex flex-wrap gap-2 mb-4" role="group" aria-label="Seleccionar métrica del gráfico">
-                    {(["lift", "confidence", "support"] as const).map((metricKey) => (
-                      <Button
-                        key={metricKey}
-                        type="button"
-                        variant={chartMetric === metricKey ? "default" : "outline"}
-                        aria-pressed={chartMetric === metricKey}
-                        onClick={() => setChartMetric(metricKey)}
-                      >
-                        {CHART_METRIC_CONFIG[metricKey].label}
-                      </Button>
-                    ))}
-                  </div>
-                  <ScientificChart
-                    title={`Comparación de ${CHART_METRIC_CONFIG[chartMetric].label.toLowerCase()} en top reglas`}
-                    kind="bar"
-                    labels={rules.map((r) => `${r.antecedent.join(" + ")} → ${r.consequent.join(" + ")}`)}
-                    series={[
-                      {
-                        name: CHART_METRIC_CONFIG[chartMetric].label,
-                        values: rules.map(CHART_METRIC_CONFIG[chartMetric].extract),
-                      },
-                    ]}
-                    metadata={{
-                      ...rulesState.data.metadata,
-                      unit: CHART_METRIC_CONFIG[chartMetric].unit,
-                    }}
-                  />
-                </Panel>
+                <TechnicalDetails summary="Ver gráfico comparativo de las 5 reglas">
+                  <Panel title="Magnitud visualizada en gráfico (eje único)">
+                    <div className="flex flex-wrap gap-2 mb-4" role="group" aria-label="Seleccionar métrica del gráfico">
+                      {(["lift", "confidence", "support"] as const).map((metricKey) => (
+                        <Button
+                          key={metricKey}
+                          type="button"
+                          variant={chartMetric === metricKey ? "default" : "outline"}
+                          aria-pressed={chartMetric === metricKey}
+                          onClick={() => setChartMetric(metricKey)}
+                        >
+                          {CHART_METRIC_CONFIG[metricKey].label}
+                        </Button>
+                      ))}
+                    </div>
+                    <ScientificChart
+                      title={`Comparación de ${CHART_METRIC_CONFIG[chartMetric].label.toLowerCase()} en top reglas`}
+                      kind="bar"
+                      labels={rules.map((r) => `${r.antecedent.join(" + ")} → ${r.consequent.join(" + ")}`)}
+                      series={[
+                        {
+                          name: CHART_METRIC_CONFIG[chartMetric].label,
+                          values: rules.map(CHART_METRIC_CONFIG[chartMetric].extract),
+                        },
+                      ]}
+                      metadata={{
+                        ...rulesState.data.metadata,
+                        unit: CHART_METRIC_CONFIG[chartMetric].unit,
+                      }}
+                    />
+                  </Panel>
+                </TechnicalDetails>
               </>
             )}
           </div>
@@ -388,17 +390,23 @@ export default function MD2View() {
         />
       )}
 
-      {evaluationState.status === "ready" && (
-        <>
-          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-            {evaluationState.data.data.metrics
-              .filter(
-                (m) =>
-                  !m.name.toLowerCase().includes("jaccard") &&
-                  !m.name.toLowerCase().includes("tiempo") &&
-                  !m.name.toLowerCase().includes("umbral"),
-              )
-              .map((metric) => (
+      {evaluationState.status === "ready" && (() => {
+        const PRIMARY_MD2_METRICS = new Set([
+          "Reglas en desarrollo",
+          "Reglas congeladas persistentes en test",
+          "Confianza líder en test",
+          "Lift líder en test",
+        ]);
+        const primaryMetrics = evaluationState.data.data.metrics.filter((m) =>
+          PRIMARY_MD2_METRICS.has(m.name),
+        );
+        const technicalMetrics = evaluationState.data.data.metrics.filter(
+          (m) => !PRIMARY_MD2_METRICS.has(m.name),
+        );
+        return (
+          <>
+            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+              {primaryMetrics.map((metric) => (
                 <Metric
                   key={`${metric.name}-${metric.metadata.partition}`}
                   label={metric.name}
@@ -406,18 +414,11 @@ export default function MD2View() {
                   metadata={metric.metadata}
                 />
               ))}
-          </div>
+            </div>
 
-          <TechnicalDetails summary="Ver estabilidad Jaccard, umbrales y comparación metodológica">
-            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3 mb-4">
-              {evaluationState.data.data.metrics
-                .filter(
-                  (m) =>
-                    m.name.toLowerCase().includes("jaccard") ||
-                    m.name.toLowerCase().includes("tiempo") ||
-                    m.name.toLowerCase().includes("umbral"),
-                )
-                .map((metric) => (
+            <TechnicalDetails summary="Ver estabilidad Jaccard, sensibilidad, umbrales y comparación metodológica">
+              <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3 mb-4">
+                {technicalMetrics.map((metric) => (
                   <Metric
                     key={`${metric.name}-${metric.metadata.partition}`}
                     label={metric.name}
@@ -425,17 +426,18 @@ export default function MD2View() {
                     metadata={metric.metadata}
                   />
                 ))}
-            </div>
-            <Panel title="Alcance y límites de la evaluación MD2">
-              <ul className="list-disc pl-5 space-y-2 text-sm text-muted">
-                {evaluationState.data.data.notes.map((note) => (
-                  <li key={note}>{note}</li>
-                ))}
-              </ul>
-            </Panel>
-          </TechnicalDetails>
-        </>
-      )}
+              </div>
+              <Panel title="Alcance y límites de la evaluación MD2">
+                <ul className="list-disc pl-5 space-y-2 text-sm text-muted">
+                  {evaluationState.data.data.notes.map((note) => (
+                    <li key={note}>{note}</li>
+                  ))}
+                </ul>
+              </Panel>
+            </TechnicalDetails>
+          </>
+        );
+      })()}
     </div>
   );
 
