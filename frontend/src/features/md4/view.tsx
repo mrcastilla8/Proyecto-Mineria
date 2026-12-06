@@ -49,6 +49,30 @@ export default function Md4SimilarityView() {
 
   const [knownTypes, setKnownTypes] = useState<string[]>([]);
   const [preparedCases, setPreparedCases] = useState<Article[]>([]);
+  const [hasManifestCases, setHasManifestCases] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/md4/prepared-cases")
+      .then(res => (res.ok ? res.json() : { cases: [] }))
+      .then((payload: { cases?: Array<{ article_id: string; name: string; product_type_name: string }> }) => {
+        if (!active || !Array.isArray(payload.cases) || payload.cases.length === 0) return;
+        const mapped: Article[] = payload.cases.map(c => ({
+          article_id: c.article_id,
+          name: c.name,
+          product_type_name: c.product_type_name,
+          description: "",
+          color: null,
+          has_verified_photos: false,
+        }));
+        setHasManifestCases(true);
+        setPreparedCases(mapped);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
   const [selectedArticle, setSelectedArticle] = useState<Article | null>(null);
   const [similarityState, setSimilarityState] = useState<SimilarityState>({ status: "idle" });
   const [tracker] = useState(() => new SimilarityRequestTracker());
@@ -102,7 +126,7 @@ export default function Md4SimilarityView() {
           Array.from(new Set([...previous, ...batchTypes])).sort((a, b) => a.localeCompare(b, "es"))
         );
       }
-      if (items.length > 0) {
+      if (items.length > 0 && !hasManifestCases) {
         setPreparedCases(previous => (previous.length > 0 ? previous : items.slice(0, 4)));
       }
       setSelectedArticle(nextOrigin);

@@ -139,13 +139,14 @@ test.describe("MD4 Similitud semántica", () => {
 
       await page.getByRole("button", { name: "Consultar 5 similares" }).click();
       await expect(page.getByText("Vecino similar")).toBeVisible();
+      await page.getByText(/Criterios de similitud/).first().click();
       await expect(page.getByText("Mismo tipo de producto: Shirt")).toBeVisible();
 
       const demoTab = page.getByRole("tab", { name: "Demostración" });
       await demoTab.focus();
       await page.keyboard.press("ArrowRight");
       await expect(page.getByRole("tab", { name: "Evaluación" })).toHaveAttribute("aria-selected", "true");
-      await expect(page.getByText("Comparación automática top-5: SBERT, LSA y TF-IDF")).toBeVisible();
+      await expect(page.getByText("Comparación de coincidencia de tipo en Top-5 (muestra de 150 artículos)")).toBeVisible();
 
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
       expect((await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()).violations).toEqual([]);
@@ -441,16 +442,20 @@ test.describe("MD4 Similitud semántica", () => {
       await page.getByLabel("Nombre o article_id (10 dígitos)").fill("0503569028");
       await page.getByRole("button", { name: "Buscar" }).click();
       await expect(page.getByText("Mostrando 1–1 de 1 artículos")).toBeVisible({ timeout: 10000 });
-      await page.getByRole("button", { name: /0503569028/ }).click();
+      await page.getByRole("button", { name: /0503569028/ }).last().click();
 
       await page.getByRole("button", { name: "Consultar 5 similares" }).click();
       await expect(page.getByText("ID 0573605002")).toBeVisible({ timeout: 15000 });
+      const loadedOriginImg = page.locator('img[src*="/api/md4/images/0503569028"]');
+      await expect(loadedOriginImg).toBeVisible();
+      await expect.poll(async () => loadedOriginImg.evaluate(el => (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth > 0)).toBe(true);
       await expect(page.getByText("Vecino similar")).toHaveCount(5);
 
       const demoTab = page.getByRole("tab", { name: "Demostración" });
       await demoTab.focus();
       await page.keyboard.press("ArrowRight");
-      await expect(page.getByText("Comparación automática top-5: SBERT, LSA y TF-IDF")).toBeVisible({ timeout: 10000 });
+      await expect(page.getByText("Comparación de coincidencia de tipo en Top-5 (muestra de 150 artículos)")).toBeVisible({ timeout: 10000 });
+      await page.getByText("Ver métricas completas y fuentes").click();
       const summaryTable = page.getByRole("table", { name: /Métricas verificadas de recuperación top-5 por modelo/ });
       await expect(summaryTable.getByText("TCTipo@5 (mismo tipo)")).toHaveCount(3);
 

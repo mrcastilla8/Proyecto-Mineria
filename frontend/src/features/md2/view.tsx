@@ -9,7 +9,7 @@ import { number, percentage } from "@/lib/format";
 import { useQuery } from "@/lib/use-query";
 import { EvaluationTabs } from "@/components/shared/evaluation";
 import { Field, Panel } from "@/components/shared/primitives";
-import { Metric, Provenance } from "@/components/shared/science";
+import { Metric, TechnicalDetails } from "@/components/shared/science";
 import { State } from "@/components/shared/state";
 import { Button } from "@/components/ui/button";
 
@@ -131,11 +131,11 @@ export default function MD2View() {
           <Panel title="Selección de cesta (1–2 categorías)">
             <div className="space-y-4">
               <Field
-                label="Filtrar categoría (product_type_name)"
+                label="Filtrar categoría de prenda"
                 value={filterText}
                 onChange={(event) => setFilterText(event.target.value)}
                 placeholder="Ej. Swimsuit, Trousers, Socks..."
-                hint={`Vocabulario verificado: ${categoriesState.data.data.product_type_names.length} tipos`}
+                hint={`Categorías disponibles: ${categoriesState.data.data.product_type_names.length} tipos`}
               />
 
               <div className="field">
@@ -145,8 +145,8 @@ export default function MD2View() {
                   value={sortBy}
                   onChange={(event) => setSortBy(event.target.value as SortBy)}
                 >
-                  <option value="lift">Lift (fuerza relativa)</option>
-                  <option value="confidence">Confianza P(B|A)</option>
+                  <option value="lift">Lift (fuerza de asociación)</option>
+                  <option value="confidence">Confianza (%)</option>
                   <option value="support">Soporte en cestas</option>
                 </select>
               </div>
@@ -238,7 +238,7 @@ export default function MD2View() {
 
             {rulesState.status === "ready" && activeRule && (
               <>
-                <Panel title="Regla seleccionada (partición desarrollo)">
+                <Panel title="Regla seleccionada">
                   <div className="flex flex-wrap items-center gap-3 py-3 px-4 rounded bg-elevated border border-border mb-4">
                     <span className="font-medium text-foreground">
                       {activeRule.antecedent.join(" + ")}
@@ -249,6 +249,13 @@ export default function MD2View() {
                     </span>
                   </div>
 
+                  <p className="text-base text-foreground mb-4">
+                    Entre las cestas que contienen{" "}
+                    <strong>{activeRule.antecedent.join(" + ")}</strong>, el{" "}
+                    <strong className="text-accent">{percentage(activeRule.confidence)}</strong>{" "}
+                    también contiene <strong>{activeRule.consequent.join(" + ")}</strong>.
+                  </p>
+
                   <div className="grid gap-4 sm:grid-cols-3 mb-4">
                     <div>
                       <p className="text-xs text-muted uppercase tracking-wider">Confianza</p>
@@ -257,23 +264,28 @@ export default function MD2View() {
                     <div>
                       <p className="text-xs text-muted uppercase tracking-wider">Lift</p>
                       <p className="metric-value">{number(activeRule.lift, 2)}</p>
+                      <p className="text-xs text-muted mt-1">
+                        Frecuencia frente a lo esperado por azar (no es probabilidad).
+                      </p>
                     </div>
                     <div>
                       <p className="text-xs text-muted uppercase tracking-wider">Soporte</p>
                       <p className="metric-value">{formatSupportPercent(activeRule.support)}</p>
+                      <p className="text-xs text-muted mt-1">
+                        Proporción del total de cestas diarias donde coinciden.
+                      </p>
                     </div>
                   </div>
 
-                  <p className="text-sm text-muted">
-                    Interpretación: coocurrencia cliente-día en <code className="text-foreground">product_type_name</code>{" "}
-                    (no causalidad, no recomendación de artículo individual).
+                  <p className="text-xs text-muted">
+                    Nota: la coocurrencia en una cesta diaria no demuestra causalidad ni predice compra futura individual.
                   </p>
                 </Panel>
 
                 <Panel title={`Top ${rules.length} reglas compatibles`}>
-                  <div className="chart-table mb-4">
+                  <div className="chart-table">
                     <table>
-                      <caption>Resultados del ruleset congelado (desarrollo)</caption>
+                      <caption>Resultados sobre cestas históricas de desarrollo</caption>
                       <thead>
                         <tr>
                           <th scope="col">Antecedente → Consecuente</th>
@@ -310,7 +322,6 @@ export default function MD2View() {
                       </tbody>
                     </table>
                   </div>
-                  <Provenance metadata={rulesState.data.metadata} />
                 </Panel>
 
                 <Panel title="Magnitud visualizada en gráfico (eje único)">
@@ -380,23 +391,49 @@ export default function MD2View() {
       {evaluationState.status === "ready" && (
         <>
           <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-            {evaluationState.data.data.metrics.map((metric) => (
-              <Metric
-                key={`${metric.name}-${metric.metadata.partition}`}
-                label={metric.name}
-                value={metric.value}
-                metadata={metric.metadata}
-              />
-            ))}
+            {evaluationState.data.data.metrics
+              .filter(
+                (m) =>
+                  !m.name.toLowerCase().includes("jaccard") &&
+                  !m.name.toLowerCase().includes("tiempo") &&
+                  !m.name.toLowerCase().includes("umbral"),
+              )
+              .map((metric) => (
+                <Metric
+                  key={`${metric.name}-${metric.metadata.partition}`}
+                  label={metric.name}
+                  value={metric.value}
+                  metadata={metric.metadata}
+                />
+              ))}
           </div>
 
-          <Panel title="Alcance y límites de la evaluación MD2">
-            <ul className="list-disc pl-5 space-y-2 text-sm text-muted">
-              {evaluationState.data.data.notes.map((note) => (
-                <li key={note}>{note}</li>
-              ))}
-            </ul>
-          </Panel>
+          <TechnicalDetails summary="Ver estabilidad Jaccard, umbrales y comparación metodológica">
+            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3 mb-4">
+              {evaluationState.data.data.metrics
+                .filter(
+                  (m) =>
+                    m.name.toLowerCase().includes("jaccard") ||
+                    m.name.toLowerCase().includes("tiempo") ||
+                    m.name.toLowerCase().includes("umbral"),
+                )
+                .map((metric) => (
+                  <Metric
+                    key={`${metric.name}-${metric.metadata.partition}`}
+                    label={metric.name}
+                    value={metric.value}
+                    metadata={metric.metadata}
+                  />
+                ))}
+            </div>
+            <Panel title="Alcance y límites de la evaluación MD2">
+              <ul className="list-disc pl-5 space-y-2 text-sm text-muted">
+                {evaluationState.data.data.notes.map((note) => (
+                  <li key={note}>{note}</li>
+                ))}
+              </ul>
+            </Panel>
+          </TechnicalDetails>
         </>
       )}
     </div>
@@ -408,8 +445,8 @@ export default function MD2View() {
           <p className="eyebrow">Fashion intelligence / 02</p>
           <h1>Relaciones entre categorías</h1>
           <p className="intro">
-            ¿Qué categorías <code className="text-foreground">product_type_name</code> aparecen juntas en las cestas
-            binarias cliente-día? Consulta sobre ruleset congelado (sin reentrenamiento online).
+            ¿Qué categorías de ropa aparecen juntas en la misma cesta diaria? Consulta sobre las
+            reglas verificadas del catálogo histórico.
           </p>
           <div className="section-rule">
             <span>MD2 · Asociación categórica</span>

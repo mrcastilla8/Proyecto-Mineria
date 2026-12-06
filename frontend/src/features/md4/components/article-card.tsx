@@ -3,6 +3,7 @@
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cosineBarPercent, formatCosine, type Article } from "../md4-helpers";
+import { ArticlePhoto } from "./article-photo";
 
 type ArticleCardProps = {
   article: Article;
@@ -37,13 +38,11 @@ export function ArticleCard({
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex items-start gap-3 min-w-0">
-          <div
-            className="flex h-14 w-14 shrink-0 flex-col items-center justify-center rounded border border-border bg-elevated text-center"
-            aria-label="Placeholder neutro sin fotografía oficial"
-          >
-            <span className="font-serif text-base text-accent leading-none">{monogram}</span>
-            <span className="mt-1 text-[10px] uppercase tracking-wider text-muted">Sin foto</span>
-          </div>
+          <ArticlePhoto
+            articleId={article.article_id}
+            name={article.name}
+            productTypeName={article.product_type_name}
+          />
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
               <span className="uppercase tracking-wider text-accent">{roleLabel}</span>
@@ -90,21 +89,26 @@ export function ArticleCard({
         </div>
       )}
 
-      <p className="mt-3 text-sm text-muted break-words">
+      <p className="mt-2.5 text-sm text-muted line-clamp-2 break-words">
         {article.description || "Sin descripción textual registrada en el catálogo."}
       </p>
 
       {reasons && reasons.length > 0 && (
-        <ul className="mt-3 flex flex-wrap gap-2 list-none p-0 m-0" aria-label="Criterios de similitud textual">
-          {reasons.map(reason => (
-            <li
-              key={reason}
-              className="rounded border border-border bg-elevated px-2.5 py-1 text-xs text-foreground"
-            >
-              {reason}
-            </li>
-          ))}
-        </ul>
+        <details className="mt-2.5 text-xs text-muted">
+          <summary className="cursor-pointer select-none hover:text-foreground">
+            Criterios de similitud ({reasons.length})
+          </summary>
+          <ul className="mt-2 flex flex-wrap gap-2 list-none p-0 m-0" aria-label="Criterios de similitud textual">
+            {reasons.map(reason => (
+              <li
+                key={reason}
+                className="rounded border border-border bg-elevated px-2.5 py-1 text-xs text-foreground"
+              >
+                {reason}
+              </li>
+            ))}
+          </ul>
+        </details>
       )}
 
       {onSelect && (

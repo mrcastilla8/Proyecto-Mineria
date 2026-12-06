@@ -81,7 +81,7 @@ test.describe("MD2 interacciones", () => {
     await expect(page.getByText(/0[.,]485\s*%/).first()).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
 
-    await page.getByLabel("Filtrar categoría (product_type_name)").fill("Swim");
+    await page.getByLabel("Filtrar categoría de prenda").fill("Swim");
     await expect(page.getByRole("button", { name: "Swimsuit", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Dress", exact: true })).toHaveCount(0);
 
@@ -96,6 +96,7 @@ test.describe("MD2 interacciones", () => {
 
     await page.getByRole("tab", { name: "Evaluación" }).click();
     await expect(page.getByText("Reglas congeladas persistentes en test")).toBeVisible();
+    await page.getByText("Ver estabilidad Jaccard, umbrales y comparación metodológica").click();
     await expect(page.getByText(/EVALUACION_INCOMPLETA/)).toBeVisible();
   });
 });

@@ -8,7 +8,7 @@ import { number, percentage } from "@/lib/format";
 import { useQuery } from "@/lib/use-query";
 import { EvaluationTabs } from "@/components/shared/evaluation";
 import { Field, Panel } from "@/components/shared/primitives";
-import { Provenance } from "@/components/shared/science";
+import { Provenance, TechnicalDetails } from "@/components/shared/science";
 import { State } from "@/components/shared/state";
 import { Button } from "@/components/ui/button";
 import { Evaluation } from "./evaluation";
@@ -24,9 +24,9 @@ type Result =
   | { status: "error" | "unavailable"; message: string };
 
 const fields = [
-  { key: "recencia_dias", label: "Recencia (días)", title: "Recencia", unit: "días", step: "any" },
-  { key: "frecuencia_registros", label: "Frecuencia (registros)", title: "Frecuencia", unit: "registros", step: "1" },
-  { key: "valor_agregado_price", label: "Valor agregado de price", title: "Valor agregado", unit: "price", step: "any" },
+  { key: "recencia_dias", label: "Días desde la última compra (recencia)", title: "Recencia", unit: "días", step: "any" },
+  { key: "frecuencia_registros", label: "Compras registradas (frecuencia)", title: "Frecuencia", unit: "registros", step: "1" },
+  { key: "valor_agregado_price", label: "Valor acumulado de price (sin moneda validada)", title: "Valor agregado", unit: "price", step: "any" },
 ] as const;
 async function loadModule(signal: AbortSignal) {
   const [profiles, evaluation] = await Promise.all([api.md1.profiles({ signal }), api.md1.evaluation({ signal })]);
@@ -191,21 +191,21 @@ function Demonstration({ profiles, examples }: Awaited<ReturnType<typeof loadMod
           {result.status === "loading" && <p className="text-muted">Clasificando el perfil…</p>}
           {(result.status === "error" || result.status === "unavailable") && <p className="text-error">{result.message}</p>}
           {result.status === "ready" && <>
-            <p className="font-serif text-4xl text-accent">Segmento {result.classification.data.segment}</p>
-            <p className="mt-1 text-sm text-muted">{result.classification.metadata.model} · k=2</p>
-            <p className="mt-2 text-sm">{interpretation(testedProfiles, result.classification.data.segment)}</p>
-            <dl className="mt-5 grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(100%,205px),1fr))]">
-              {result.classification.data.distances.map(distance => <div key={distance.segment} className="rounded border border-border p-3">
-                <dt className="text-sm text-muted">Al centro {distance.segment}</dt>
-                <dd className="text-xl tabular-nums"><ExactValue value={distance.scaled_distance} /></dd>
-              </div>)}
-            </dl>
-            <p className="mt-2 text-sm text-muted">Distancias euclidianas en espacio escalado</p>
-            <p className="text-sm text-muted">El centro más cercano determina el segmento. Pulsa una distancia para verla completa.</p>
-            <details className="mt-2 text-sm text-muted">
-              <summary>Origen y alcance de la asignación</summary>
-              <Provenance metadata={result.classification.metadata} />
-            </details>
+            <div className="rounded-md border border-accent/60 bg-accent/10 p-4">
+              <p className="text-xs uppercase tracking-wider text-accent">Resultado K-Means (k=2)</p>
+              <p className="font-serif text-4xl text-foreground mt-1">Segmento {result.classification.data.segment}</p>
+              <p className="mt-2 text-sm text-foreground/90">{interpretation(testedProfiles, result.classification.data.segment)}</p>
+            </div>
+            <TechnicalDetails summary="Ver distancias euclidianas y procedencia técnica">
+              <dl className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(100%,205px),1fr))]">
+                {result.classification.data.distances.map(distance => <div key={distance.segment} className="rounded border border-border p-3 bg-surface">
+                  <dt className="text-sm text-muted">Al centro {distance.segment}</dt>
+                  <dd className="text-xl tabular-nums"><ExactValue value={distance.scaled_distance} /></dd>
+                </div>)}
+              </dl>
+              <p className="text-xs text-muted">Distancias euclidianas en espacio escalado. El centro más cercano determina el segmento.</p>
+              <Provenance metadata={result.classification.metadata} defaultOpen />
+            </TechnicalDetails>
           </>}
         </div>
         <p className="mt-4 text-sm text-muted">La recencia se mide al 23/09/2020. La suma de price usa la escala preparada, sin moneda validada.</p>

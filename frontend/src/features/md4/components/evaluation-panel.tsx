@@ -4,7 +4,7 @@ import dynamic from "next/dynamic";
 import { useCallback, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Panel } from "@/components/shared/primitives";
-import { Provenance } from "@/components/shared/science";
+import { Provenance, TechnicalDetails } from "@/components/shared/science";
 import { State } from "@/components/shared/state";
 import { api } from "@/lib/api";
 import { number } from "@/lib/format";
@@ -81,78 +81,120 @@ export function EvaluationPanel() {
 
   const chartGroups = groupEvaluationMetrics(evaluation, metadata);
 
+  // Extraer coincidencia de tipo en Top-5 (0.66, 0.54, 0.50) para comparación visual sencilla
+  const modelOrder = ["SBERT", "LSA", "TFIDF"] as const;
+  const typeMatchValues = modelOrder.map(m => {
+    const found = evaluation.metrics.find(item => {
+      const parsed = parseMetricLabel(item);
+      return parsed.model === m && parsed.metricName.toLowerCase().includes("tipo");
+    });
+    return found ? Number((found.value * 100).toFixed(1)) : null;
+  });
+  const hasTypeMatch = typeMatchValues.every(v => v !== null);
+
   return (
     <div className="grid gap-6">
-      <Panel title="Comparación automática top-5: SBERT, LSA y TF-IDF">
-        <p className="text-sm text-muted mb-4">
-          Comparadores históricos de evaluación automática. El buscador interactivo ejecuta únicamente SBERT (all-MiniLM-L6-v2, 384D) sobre vectores precomputados.
+      <Panel title="Comparación de coincidencia de tipo en Top-5 (muestra de 150 artículos)">
+        <p className="text-sm text-foreground mb-2">
+          <strong>SBERT</strong> obtuvo la mayor coincidencia de tipo de prenda en la muestra evaluada
+          (<strong>66 %</strong> frente a <strong>54 %</strong> con LSA y <strong>50 %</strong> con TF-IDF).
         </p>
-        <div className="chart-table">
-          <table>
-            <caption>Métricas verificadas de recuperación top-5 por modelo</caption>
-            <thead>
-              <tr>
-                <th scope="col">Modelo</th>
-                <th scope="col">Métrica</th>
-                <th scope="col">Valor</th>
-                <th scope="col">Unidad</th>
-                <th scope="col">Muestra (n)</th>
-                <th scope="col">Partición</th>
-                <th scope="col">Fuente</th>
-              </tr>
-            </thead>
-            <tbody>
-              {evaluation.metrics.map(item => {
-                const { model, metricName } = parseMetricLabel(item);
-                return (
-                  <tr key={`${item.name}-${item.metadata.partition}-${item.metadata.unit}`}>
-                    <th scope="row">{model}</th>
-                    <td>
-                      {metricName}
-                      {item.metadata.provisional && (
-                        <span className="ml-2 text-xs text-warning">(provisional)</span>
-                      )}
-                    </td>
-                    <td>{number(item.value, 4)}</td>
-                    <td>{item.metadata.unit}</td>
-                    <td>
-                      {item.metadata.sample_size !== null
-                        ? number(item.metadata.sample_size, 0)
-                        : "No reportado"}
-                    </td>
-                    <td>{item.metadata.partition.replaceAll("_", " ")}</td>
-                    <td>{item.metadata.source}</td>
+        <p className="text-xs text-muted m-0">
+          Proporciones medidas sobre una muestra de 150 artículos; no representan porcentajes de precisión general ni preferencia humana. Determinados indicadores de esta evaluación son provisionales.
+        </p>
+      </Panel>
+
+      {hasTypeMatch && (
+        <ScientificChart
+          title="Coincidencia de tipo en Top-5 por modelo"
+          subtitle="Proporción de vecinos que comparten el mismo tipo de prenda (n=150 artículos)"
+          kind="bar"
+          labels={["SBERT (usado en la demo)", "LSA", "TF-IDF"]}
+          series={[
+            {
+              name: "Coincidencia de tipo (%)",
+              values: typeMatchValues,
+            },
+          ]}
+          metadata={{
+            ...metadata,
+            unit: "% en muestra (n=150)",
+            provisional: true,
+          }}
+        />
+      )}
+
+      <TechnicalDetails summary="Ver métricas completas y fuentes">
+        <div className="grid gap-6">
+          <Panel title="Tabla completa de evaluación automática">
+            <div className="chart-table">
+              <table>
+                <caption>Métricas verificadas de recuperación top-5 por modelo</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Modelo</th>
+                    <th scope="col">Métrica</th>
+                    <th scope="col">Valor</th>
+                    <th scope="col">Unidad</th>
+                    <th scope="col">Muestra (n)</th>
+                    <th scope="col">Partición</th>
+                    <th scope="col">Fuente</th>
                   </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </Panel>
+                </thead>
+                <tbody>
+                  {evaluation.metrics.map(item => {
+                    const { model, metricName } = parseMetricLabel(item);
+                    return (
+                      <tr key={`${item.name}-${item.metadata.partition}-${item.metadata.unit}`}>
+                        <th scope="row">{model}</th>
+                        <td>
+                          {metricName}
+                          {item.metadata.provisional && (
+                            <span className="ml-2 text-xs text-warning">(provisional)</span>
+                          )}
+                        </td>
+                        <td>{number(item.value, 4)}</td>
+                        <td>{item.metadata.unit}</td>
+                        <td>
+                          {item.metadata.sample_size !== null
+                            ? number(item.metadata.sample_size, 0)
+                            : "No reportado"}
+                        </td>
+                        <td>{item.metadata.partition.replaceAll("_", " ")}</td>
+                        <td>{item.metadata.source}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </Panel>
 
-      <div className="grid gap-6 lg:grid-cols-2">
-        {chartGroups.map(group => (
-          <ScientificChart
-            key={group.key}
-            title={group.title}
-            kind="bar"
-            labels={group.labels}
-            series={group.series}
-            metadata={group.metadata}
-          />
-        ))}
-      </div>
-
-      <Panel title="Definiciones, alcance y limitaciones metodológicas">
-        {evaluation.notes.length > 0 && (
-          <ul className="grid gap-2 pl-5 mb-4 text-sm text-foreground">
-            {evaluation.notes.map(note => (
-              <li key={note}>{note}</li>
+          <div className="grid gap-6 lg:grid-cols-2">
+            {chartGroups.map(group => (
+              <ScientificChart
+                key={group.key}
+                title={group.title}
+                kind="bar"
+                labels={group.labels}
+                series={group.series}
+                metadata={group.metadata}
+              />
             ))}
-          </ul>
-        )}
-        <Provenance metadata={metadata} />
-      </Panel>
+          </div>
+
+          <Panel title="Definiciones, alcance y limitaciones metodológicas">
+            {evaluation.notes.length > 0 && (
+              <ul className="grid gap-2 pl-5 mb-4 text-sm text-foreground">
+                {evaluation.notes.map(note => (
+                  <li key={note}>{note}</li>
+                ))}
+              </ul>
+            )}
+            <Provenance metadata={metadata} defaultOpen />
+          </Panel>
+        </div>
+      </TechnicalDetails>
     </div>
   );
 }

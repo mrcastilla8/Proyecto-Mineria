@@ -3,7 +3,7 @@
 import { useCallback, useMemo, useState } from "react";
 import { EvaluationTabs } from "@/components/shared/evaluation";
 import { Panel } from "@/components/shared/primitives";
-import { Metric, Provenance } from "@/components/shared/science";
+import { Metric, Provenance, TechnicalDetails } from "@/components/shared/science";
 import { ScientificChart } from "@/components/shared/scientific-chart";
 import { State } from "@/components/shared/state";
 import { Button } from "@/components/ui/button";
@@ -326,44 +326,19 @@ export default function Md3View() {
               labels={demoChart.labels}
               series={demoChart.series}
               metadata={demoMetadata}
+              height={420}
             />
-
-            <div className="grid gap-4 md:grid-cols-2">
-              <Panel title="Procedencia del histórico observado">
-                <Provenance metadata={activeSeries.metadata} />
-              </Panel>
-              <Panel title="Procedencia del pronóstico SARIMA">
-                <Provenance metadata={forecastQuery.data.metadata} />
-              </Panel>
-            </div>
           </div>
 
           <div className="grid gap-4 content-start">
-            <Panel title="Especificación del refit persistido">
-              <dl className="metadata m-0">
-                <dt>Modelo seleccionado</dt>
-                <dd>SARIMA(1,0,1)(0,1,1,7)</dd>
-                <dt>Origen congelado</dt>
-                <dd>{isoDate(CUTOFF_ISO)} (623 días: desarrollo + validación)</dd>
-                <dt>Horizonte</dt>
-                <dd>7 días históricos (04/06/2020 – 10/06/2020)</dd>
-                <dt>Unidad objetivo</dt>
-                <dd>Registros diarios de transacción (no ventas monetarias)</dd>
-                <dt>Baseline de referencia</dt>
-                <dd>Naive (última observación del corte)</dd>
-              </dl>
-              <p className="metadata mt-4 mb-0">
-                <strong>Aviso metodológico:</strong> corresponde a datos
-                históricos de 2020 y a una evaluación de test retrospectivo; no
-                representa predicciones actuales ni demanda restringida por stock.
-              </p>
-            </Panel>
-
             <Panel title="Pronóstico puntual (7 días)">
+              <p className="rounded border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-foreground mb-4">
+                Pronóstico histórico de 2020. No representa una predicción para la actualidad.
+              </p>
               <div className="chart-table">
                 <table>
                   <caption>
-                    Salida del refit SARIMA_101_011_7 desde {isoDate(CUTOFF_ISO)}
+                    Salida de SARIMA desde {isoDate(CUTOFF_ISO)}
                   </caption>
                   <thead>
                     <tr>
@@ -381,6 +356,22 @@ export default function Md3View() {
                   </tbody>
                 </table>
               </div>
+              <TechnicalDetails summary="Ver especificación SARIMA y procedencia">
+                <dl className="metadata m-0">
+                  <dt>Modelo seleccionado</dt>
+                  <dd>SARIMA(1,0,1)(0,1,1,7)</dd>
+                  <dt>Origen congelado</dt>
+                  <dd>{isoDate(CUTOFF_ISO)} (623 días: desarrollo + validación)</dd>
+                  <dt>Horizonte</dt>
+                  <dd>7 días históricos (04/06/2020 – 10/06/2020)</dd>
+                  <dt>Unidad objetivo</dt>
+                  <dd>Registros diarios de transacción (no ventas monetarias)</dd>
+                  <dt>Baseline de referencia</dt>
+                  <dd>Naive (última observación del corte)</dd>
+                </dl>
+                <Provenance metadata={activeSeries.metadata} defaultOpen />
+                <Provenance metadata={forecastQuery.data.metadata} defaultOpen />
+              </TechnicalDetails>
             </Panel>
           </div>
         </div>
@@ -416,14 +407,33 @@ export default function Md3View() {
 
   const evaluation = (
     <div className="grid gap-6">
-        <Panel title="1. Validación cronológica (criterio de selección v3)">
-          <p className="metadata mt-0 mb-4">
-            Elección congelada aplicando exclusivamente MAE de validación sobre
-            15 orígenes rodantes (105 predicciones, horizonte 7 días) con
-            desempate del 1% por simplicidad. Según el protocolo v3, el test ya
-            había sido inspeccionado previamente (evaluación retrospectiva) y no
-            se utilizó para ajustar la selección.
+        <Panel title="Comparación de errores en validación (SARIMA, Naive y ETS)">
+          <p className="text-sm text-muted mt-0 mb-4">
+            Error absoluto medio (MAE) en validación cronológica sobre 15 orígenes rodantes (105 predicciones a 7 días). SARIMA obtuvo el menor error.
           </p>
+          <div className="grid gap-4 md:grid-cols-3 mb-4">
+            {valSarimaMae && (
+              <Metric
+                label="SARIMA (seleccionado)"
+                value={valSarimaMae.value}
+                metadata={valSarimaMae.metadata}
+              />
+            )}
+            {valNaiveMae && (
+              <Metric
+                label="Naive (referencia)"
+                value={valNaiveMae.value}
+                metadata={valNaiveMae.metadata}
+              />
+            )}
+            {valEtsMae && (
+              <Metric
+                label="ETS"
+                value={valEtsMae.value}
+                metadata={valEtsMae.metadata}
+              />
+            )}
+          </div>
           <ComparisonTable
             caption="Ranking de validación (15 orígenes rodantes · n=105)"
             rows={valRows}
@@ -440,108 +450,112 @@ export default function Md3View() {
           />
         )}
 
-        <Panel title="2. Reevaluación en test retrospectivo (descriptivo)">
-          <p className="metadata mt-0 mb-4">
-            <strong>Test retrospectivo:</strong> esta partición (04/06/2020 –
-            16/09/2020, 15 ventanas, n=105) ya había sido inspeccionada antes de
-            la revisión v3 del protocolo. No constituye un test independiente
-            nuevo ni modifica la selección del modelo.
-          </p>
-          <div className="grid gap-4 md:grid-cols-3 mb-6">
-            {testSarimaMae && (
-              <Metric
-                label="MAE test retrospectivo · SARIMA"
-                value={testSarimaMae.value}
-                metadata={testSarimaMae.metadata}
+        <TechnicalDetails summary="Ver test retrospectivo, diagnóstico de residuos (Ljung-Box) y protocolo">
+          <div className="grid gap-6">
+            <Panel title="Reevaluación en test retrospectivo (descriptivo)">
+              <p className="metadata mt-0 mb-4">
+                <strong>Test retrospectivo:</strong> esta partición (04/06/2020 –
+                16/09/2020, 15 ventanas, n=105) ya había sido inspeccionada antes de
+                la revisión v3 del protocolo. No constituye un test independiente
+                nuevo ni modifica la selección del modelo.
+              </p>
+              <div className="grid gap-4 md:grid-cols-3 mb-6">
+                {testSarimaMae && (
+                  <Metric
+                    label="MAE test retrospectivo · SARIMA"
+                    value={testSarimaMae.value}
+                    metadata={testSarimaMae.metadata}
+                  />
+                )}
+                {testSarimaRmse && (
+                  <Metric
+                    label="RMSE test retrospectivo · SARIMA"
+                    value={testSarimaRmse.value}
+                    metadata={testSarimaRmse.metadata}
+                  />
+                )}
+                {testSarimaSesgo && (
+                  <Metric
+                    label="Sesgo test retrospectivo · SARIMA"
+                    value={testSarimaSesgo.value}
+                    metadata={testSarimaSesgo.metadata}
+                  />
+                )}
+              </div>
+              <ComparisonTable
+                caption="Desempeño en test retrospectivo (15 ventanas · n=105)"
+                rows={testRows}
+              />
+            </Panel>
+
+            {testChart && testChart.metadata && (
+              <ScientificChart
+                title="Test retrospectivo: observado vs SARIMA y Naive"
+                kind="time"
+                labels={testChart.labels}
+                series={testChart.series}
+                metadata={testChart.metadata}
               />
             )}
-            {testSarimaRmse && (
-              <Metric
-                label="RMSE test retrospectivo · SARIMA"
-                value={testSarimaRmse.value}
-                metadata={testSarimaRmse.metadata}
+
+            {residualChart && residualChart.metadata && (
+              <ScientificChart
+                title="Residuos en test retrospectivo (observado − pronosticado)"
+                kind="bar"
+                labels={residualChart.labels}
+                series={residualChart.series}
+                metadata={residualChart.metadata}
               />
             )}
-            {testSarimaSesgo && (
-              <Metric
-                label="Sesgo test retrospectivo · SARIMA"
-                value={testSarimaSesgo.value}
-                metadata={testSarimaSesgo.metadata}
-              />
-            )}
-          </div>
-          <ComparisonTable
-            caption="Desempeño en test retrospectivo (15 ventanas · n=105)"
-            rows={testRows}
-          />
-        </Panel>
 
-        {testChart && testChart.metadata && (
-          <ScientificChart
-            title="Test retrospectivo: observado vs SARIMA y Naive"
-            kind="time"
-            labels={testChart.labels}
-            series={testChart.series}
-            metadata={testChart.metadata}
-          />
-        )}
-
-        {residualChart && residualChart.metadata && (
-          <ScientificChart
-            title="Residuos en test retrospectivo (observado − pronosticado)"
-            kind="bar"
-            labels={residualChart.labels}
-            series={residualChart.series}
-            metadata={residualChart.metadata}
-          />
-        )}
-
-        <Panel title="3. Diagnóstico de autocorrelación residual (Ljung-Box)">
-          <div className="chart-table">
-            <table>
-              <caption>
-                Valores-p de Ljung-Box sobre residuos del ajuste (n=623)
-              </caption>
-              <thead>
-                <tr>
-                  <th scope="col">Rezago (días)</th>
-                  <th scope="col">SARIMA(1,0,1)(0,1,1,7) p-valor</th>
-                  <th scope="col">ETS(N,N) p-valor</th>
-                </tr>
-              </thead>
-              <tbody>
-                {ljungBoxLags.map((lag) => {
-                  const sMetric = metricValue(
-                    evalData.metrics,
-                    `residuos_sarima_ljung_box_pvalue_lag${lag}`,
-                  );
-                  const eMetric = metricValue(
-                    evalData.metrics,
-                    `residuos_ets_ljung_box_pvalue_lag${lag}`,
-                  );
-                  return (
-                    <tr key={lag}>
-                      <th scope="row">Lag {lag}</th>
-                      <td>{sMetric ? number(sMetric.value, 4) : "—"}</td>
-                      <td>{eMetric ? number(eMetric.value, 4) : "—"}</td>
+            <Panel title="Diagnóstico de autocorrelación residual (Ljung-Box)">
+              <div className="chart-table">
+                <table>
+                  <caption>
+                    Valores-p de Ljung-Box sobre residuos del ajuste (n=623)
+                  </caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Rezago (días)</th>
+                      <th scope="col">SARIMA(1,0,1)(0,1,1,7) p-valor</th>
+                      <th scope="col">ETS(N,N) p-valor</th>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </Panel>
+                  </thead>
+                  <tbody>
+                    {ljungBoxLags.map((lag) => {
+                      const sMetric = metricValue(
+                        evalData.metrics,
+                        `residuos_sarima_ljung_box_pvalue_lag${lag}`,
+                      );
+                      const eMetric = metricValue(
+                        evalData.metrics,
+                        `residuos_ets_ljung_box_pvalue_lag${lag}`,
+                      );
+                      return (
+                        <tr key={lag}>
+                          <th scope="row">Lag {lag}</th>
+                          <td>{sMetric ? number(sMetric.value, 4) : "—"}</td>
+                          <td>{eMetric ? number(eMetric.value, 4) : "—"}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </Panel>
 
-        <Panel title="Notas metodológicas y procedencia">
-          <ul className="metadata list-disc pl-5 grid gap-2">
-            {evalData.notes.map((note) => (
-              <li key={note}>{note}</li>
-            ))}
-          </ul>
-          <div className="mt-4">
-            <Provenance metadata={evaluationQuery.data.metadata} />
+            <Panel title="Notas metodológicas y procedencia">
+              <ul className="metadata list-disc pl-5 grid gap-2">
+                {evalData.notes.map((note) => (
+                  <li key={note}>{note}</li>
+                ))}
+              </ul>
+              <div className="mt-4">
+                <Provenance metadata={evaluationQuery.data.metadata} defaultOpen />
+              </div>
+            </Panel>
           </div>
-        </Panel>
+        </TechnicalDetails>
       </div>
   );
 

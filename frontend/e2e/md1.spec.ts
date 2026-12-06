@@ -39,8 +39,9 @@ test("MD1 clasifica ambos perfiles reales y abre su evaluación", async ({ page,
     expect(assignment.segment).toBe(segment);
     const result = page.getByRole("heading", { name: "Segmento asignado" }).locator("..");
     await expect(result.getByText("Segmento " + segment, { exact: true })).toBeVisible();
-    await expect(result.getByText("Distancias euclidianas en espacio escalado")).toBeVisible();
     await expect(result.getByText(/las medianas del test indican actividad/)).toBeVisible();
+    await result.getByText("Ver distancias euclidianas y procedencia técnica").click();
+    await expect(result.getByText("Distancias euclidianas en espacio escalado")).toBeVisible();
     for (const distance of assignment.distances) {
       const box = result.getByText("Al centro " + distance.segment).locator("..");
       const button = box.getByRole("button");
@@ -62,7 +63,7 @@ test("MD1 clasifica ambos perfiles reales y abre su evaluación", async ({ page,
   await expect(page.getByRole("tooltip")).toContainText(String(profiles[0].medians.valor_agregado_price));
   await amount.click();
   await expect(amount).toHaveText(String(profiles[0].medians.valor_agregado_price));
-  await page.getByRole("spinbutton", { name: "Frecuencia (registros)" }).fill("0");
+  await page.getByRole("spinbutton", { name: "Compras registradas (frecuencia)" }).fill("0");
   await classify.click();
   await expect(page.getByRole("alert").filter({ hasText: "como mínimo uno" })).toBeVisible();
   expect((await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()).violations).toEqual([]);
@@ -71,6 +72,7 @@ test("MD1 clasifica ambos perfiles reales y abre su evaluación", async ({ page,
   await expect(page.getByRole("table", { name: "Métricas de test retenido" })).toBeVisible();
   await page.getByLabel("Métrica del gráfico").selectOption("ARI entre remuestreos");
   await expect(page.getByRole("heading", { name: "ARI entre remuestreos por modelo" })).toBeVisible();
+  await page.getByText("Ver pruebas de sensibilidad de la preparación y fuente").click();
   await expect(page.getByRole("table", { name: "ARI frente a RFM principal" })).toBeVisible();
   await expect(page.getByText(/El CSV no declara la partición/)).toBeVisible();
   await page.getByLabel("Métrica de sensibilidad").selectOption("Silueta en el espacio RFM principal");

@@ -16,37 +16,33 @@ const OBJECTIVES = [
     id: "md1",
     number: "01",
     href: "/segmentacion",
-    title: "MD1 · Segmentación RFM",
-    question: "¿A qué segmento corresponde un perfil por recencia, frecuencia y agregado de price?",
-    algorithm: "K-Means k=2 (comparador PAM)",
-    evidence: "Silhouette 0.502 · ARI remuestreo 0.980 (test n=2,000 perfiles)",
+    title: "Segmentación de clientes",
+    question: "¿Qué tipos de clientes identificamos?",
+    summary: "Agrupa perfiles históricos según recencia, frecuencia y valor acumulado.",
   },
   {
     id: "md2",
     number: "02",
     href: "/asociaciones",
-    title: "MD2 · Reglas categóricas",
-    question: "¿Qué categorías aparecen juntas en las cestas cliente-día?",
-    algorithm: "FP-Growth / Apriori (ruleset congelado de 1,717 reglas)",
-    evidence: "20/20 reglas congeladas persistieron en test (1,040,904 cestas)",
+    title: "Reglas de asociación",
+    question: "¿Qué categorías de ropa aparecen juntas?",
+    summary: "Descubre qué prendas suelen comprarse en la misma cesta diaria.",
   },
   {
     id: "md3",
     number: "03",
     href: "/pronostico",
-    title: "MD3 · Pronóstico diario",
-    question: "¿Qué pronóstico histórico hace SARIMA sobre el recuento de registros diarios?",
-    algorithm: "SARIMA(1,0,1)(0,1,1,7) · refit al 2020-06-03",
-    evidence: "MAE validación 7,768.402 registros/día vs Naive 7,969.705 (15 orígenes)",
+    title: "Pronóstico de demanda",
+    question: "¿Cómo evolucionó el volumen de registros?",
+    summary: "Explora la serie diaria histórica y la proyección de siete días de 2020.",
   },
   {
     id: "md4",
     number: "04",
     href: "/similitud",
-    title: "MD4 · Similitud textual",
-    question: "¿Qué artículos existentes son textualmente similares a una prenda seleccionada?",
-    algorithm: "Sentence-BERT all-MiniLM-L6-v2 (coseno 384 D)",
-    evidence: "Cobertura top-5 150/150 · tasa mismo tipo @5 0.660",
+    title: "Similitud entre prendas",
+    question: "¿Qué prendas se parecen según sus descripciones?",
+    summary: "Encuentra los cinco artículos más cercanos por texto y fotografía real.",
   },
 ] as const;
 
@@ -154,20 +150,11 @@ export default function HomeView() {
                   )}
                 </div>
                 <h2>{item.title}</h2>
-                <p className="text-sm text-muted mb-3">{item.question}</p>
-                <dl className="metadata text-sm space-y-1 mb-4">
-                  <div>
-                    <dt className="inline font-medium">Modelo: </dt>
-                    <dd className="inline">{item.algorithm}</dd>
-                  </div>
-                  <div>
-                    <dt className="inline font-medium">Evidencia: </dt>
-                    <dd className="inline">{item.evidence}</dd>
-                  </div>
-                </dl>
+                <p className="text-base text-foreground font-medium mb-1">{item.question}</p>
+                <p className="text-sm text-muted mb-4">{item.summary}</p>
                 <Button asChild variant="outline">
                   <Link href={item.href}>
-                    Abrir {item.id.toUpperCase()}
+                    Explorar módulo
                     <ArrowRight size={16} aria-hidden />
                   </Link>
                 </Button>
