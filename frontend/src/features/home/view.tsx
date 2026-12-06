@@ -60,8 +60,8 @@ export default function HomeView() {
           <p className="eyebrow">Fashion intelligence / 00</p>
           <h1>H&amp;M Fashion Intelligence</h1>
           <p className="intro">
-            Consola local de demostración académica sobre datos históricos preparados de H&amp;M (2018–2020).
-            Cada objetivo expone su modelo, evidencia por partición y limitaciones explícitas.
+            Explora patrones reales del catálogo y las transacciones históricas de H&amp;M (2018–2020):
+            tipos de clientes, categorías que aparecen juntas, evolución histórica de registros y prendas con descripciones similares.
           </p>
         </header>
 

@@ -96,7 +96,7 @@ test.describe("MD2 interacciones", () => {
     await expect(page.getByRole("heading", { name: /Comparación de soporte \(%\) en top reglas/i })).toBeVisible();
 
     await page.getByRole("tab", { name: "Evaluación" }).click();
-    await expect(page.getByText("Reglas congeladas persistentes en test")).toBeVisible();
+    await expect(page.getByText("Reglas evaluadas en test que se mantuvieron")).toBeVisible();
     await page.getByText("Ver estabilidad Jaccard, sensibilidad, umbrales y comparación metodológica").click();
     await expect(page.getByText(/EVALUACION_INCOMPLETA/)).toBeVisible();
   });

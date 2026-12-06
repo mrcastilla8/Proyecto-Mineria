@@ -14,6 +14,7 @@ type ArticleCardProps = {
   selected?: boolean;
   onSelect?: (article: Article) => void;
   selectLabel?: string;
+  photoSize?: "md" | "lg";
 };
 
 export function ArticleCard({
@@ -25,6 +26,7 @@ export function ArticleCard({
   selected = false,
   onSelect,
   selectLabel = "Seleccionar",
+  photoSize = "md",
 }: ArticleCardProps) {
   const monogram = article.product_type_name.slice(0, 2).toUpperCase() || "HM";
 
@@ -42,6 +44,7 @@ export function ArticleCard({
             articleId={article.article_id}
             name={article.name}
             productTypeName={article.product_type_name}
+            size={photoSize}
           />
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-xs text-muted">

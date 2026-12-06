@@ -391,17 +391,19 @@ export default function MD2View() {
       )}
 
       {evaluationState.status === "ready" && (() => {
-        const PRIMARY_MD2_METRICS = new Set([
-          "Reglas en desarrollo",
-          "Reglas congeladas persistentes en test",
-          "Confianza líder en test",
-          "Lift líder en test",
-        ]);
+        const PRIMARY_MD2_LABELS: Record<string, string> = {
+          "Reglas congeladas persistentes en test": "Reglas evaluadas en test que se mantuvieron",
+          "Tasa de persistencia top-20 en test": "Tasa de persistencia en test (Top-20)",
+          "Confianza test (Swimsuit + Swimwear bottom → Bikini top)": "Confianza de la regla líder en test",
+          "Lift test (Swimsuit + Swimwear bottom → Bikini top)": "Lift de la regla líder en test",
+          "Reglas en ruleset de desarrollo": "Total de reglas en desarrollo",
+          "Vocabulario de categorías (product_type_name)": "Categorías de prendas analizadas",
+        };
         const primaryMetrics = evaluationState.data.data.metrics.filter((m) =>
-          PRIMARY_MD2_METRICS.has(m.name),
+          Object.hasOwn(PRIMARY_MD2_LABELS, m.name),
         );
         const technicalMetrics = evaluationState.data.data.metrics.filter(
-          (m) => !PRIMARY_MD2_METRICS.has(m.name),
+          (m) => !Object.hasOwn(PRIMARY_MD2_LABELS, m.name),
         );
         return (
           <>
@@ -409,7 +411,7 @@ export default function MD2View() {
               {primaryMetrics.map((metric) => (
                 <Metric
                   key={`${metric.name}-${metric.metadata.partition}`}
-                  label={metric.name}
+                  label={PRIMARY_MD2_LABELS[metric.name] ?? metric.name}
                   value={metric.value}
                   metadata={metric.metadata}
                 />

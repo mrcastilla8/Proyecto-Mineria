@@ -50,6 +50,7 @@ export default function Md4SimilarityView() {
   const [knownTypes, setKnownTypes] = useState<string[]>([]);
   const [preparedCases, setPreparedCases] = useState<Article[]>([]);
   const [hasManifestCases, setHasManifestCases] = useState(false);
+  const [showAllCases, setShowAllCases] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -156,14 +157,15 @@ export default function Md4SimilarityView() {
     setSimilarityState({ status: "loading", articleId: article.article_id });
 
     try {
+      const catalogPromise = article.description
+        ? Promise.resolve(null)
+        : api.md4.articles({ q: article.article_id, limit: 1 }, { signal }).catch(() => null);
       const [response, catalogMatch] = await Promise.all([
         api.md4.similar(
           { article_id: article.article_id, top_k: 5 },
           { signal }
         ),
-        article.description
-          ? Promise.resolve(null)
-          : api.md4.articles({ q: article.article_id, limit: 1 }, { signal }),
+        catalogPromise,
       ]);
       if (!tracker.isCurrent(requestId, response.data.origin)) {
         return;
@@ -324,7 +326,7 @@ export default function Md4SimilarityView() {
                   Casos reales del catálogo cargado
                 </p>
                 <div className="flex flex-wrap gap-2">
-                  {preparedCases.map(item => (
+                  {(showAllCases ? preparedCases : preparedCases.slice(0, 3)).map(item => (
                     <Button
                       key={item.article_id}
                       type="button"
@@ -336,6 +338,15 @@ export default function Md4SimilarityView() {
                       {item.name} ({item.article_id})
                     </Button>
                   ))}
+                  {preparedCases.length > 3 && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => setShowAllCases(v => !v)}
+                    >
+                      {showAllCases ? "Ver menos ejemplos" : `Ver más ejemplos (${preparedCases.length - 3})`}
+                    </Button>
+                  )}
                 </div>
               </div>
             )}
@@ -440,6 +451,7 @@ export default function Md4SimilarityView() {
                       article={selectedArticle}
                       roleLabel="Artículo origen"
                       selected
+                      photoSize="lg"
                     />
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <p className="text-sm text-muted">

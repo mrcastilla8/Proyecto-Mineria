@@ -6,7 +6,7 @@ type ArticlePhotoProps = {
   articleId: string;
   name: string;
   productTypeName: string;
-  size?: "sm" | "md";
+  size?: "sm" | "md" | "lg";
 };
 
 export function ArticlePhoto({
@@ -18,7 +18,12 @@ export function ArticlePhoto({
   const [failedId, setFailedId] = useState<string | null>(null);
   const hasError = failedId === articleId;
   const monogram = productTypeName.slice(0, 2).toUpperCase() || "HM";
-  const dims = size === "sm" ? { w: 40, h: 40, cls: "h-10 w-10" } : { w: 64, h: 80, cls: "h-20 w-16" };
+  const dims =
+    size === "sm"
+      ? { w: 40, h: 40, cls: "h-10 w-10" }
+      : size === "lg"
+        ? { w: 96, h: 112, cls: "h-28 w-24" }
+        : { w: 80, h: 96, cls: "h-24 w-20" };
 
   if (hasError) {
     return (
